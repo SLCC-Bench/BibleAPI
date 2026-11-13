@@ -12,6 +12,7 @@ from routes.webhook import webhook_bp
 from routes.languages import languages_bp
 from routes.songs import songs_bp
 from routes.admin import admin_bp
+from routes.release_events import release_events_bp
 from db import init_db
 from flask_cors import CORS
 import os
@@ -58,6 +59,8 @@ app.register_blueprint(webhook_bp)
 app.register_blueprint(languages_bp)
 app.register_blueprint(songs_bp)
 app.register_blueprint(admin_bp)
+if not _IS_LOCAL and not _IS_FROZEN:
+    app.register_blueprint(release_events_bp)
 
 @app.route("/", methods=["GET"])
 def index():
