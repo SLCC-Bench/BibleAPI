@@ -3,6 +3,8 @@ import json
 import re
 
 from db import get_db_connection
+from routes.verse_text import split_psalm_heading, strip_import_annotations
+from routes.book_categories import get_book_category, DEUTEROCANONICAL_BOOKS
 
 # Standard 66 book names
 STANDARD_BOOKS = [
@@ -28,7 +30,7 @@ bible_bp = Blueprint('bible', __name__)
 def clean_verse_text_for_response(text):
     if text is None:
         return ""
-    cleaned = str(text)
+    cleaned = strip_import_annotations(text)
     cleaned = re.sub(r'<S>\d+</S>', '', cleaned)
     cleaned = re.sub(r'<[^>]+>', '', cleaned)
     cleaned = re.sub(r'\[\s*(?:†?\s*\d+[\d\-:a-zA-Z†]*|#\s*[*†‡§¶]+|¶+)\s*\]', '', cleaned)
@@ -100,20 +102,22 @@ def load_data(translation):
         "year": t_row["year"]
     }
 
-    verses = [
-        {
+    verses = []
+    for v in verse_rows:
+        text, embedded_title = split_psalm_heading(
+            v["text"], v["book_name"], v["verse_number"])
+        verses.append({
             "Translation": t_row["name"],
             "Reference": f"{v['book_name']} {v['chapter']}:{v['verse_number']}",
             "BookNameSortingOrder": v["book_number"],
             "SortingNumber": v["sorting_number"],
             "BookName": v["book_name"],
+            "BookCategory": get_book_category(v["book_name"]),
             "ChapterNumber": v["chapter"],
             "VerseNumber": v["verse_number"],
-            "Verse": clean_verse_text_for_response(v["text"]),
-            "StoryTitle": v["story_title"]
-        }
-        for v in verse_rows
-    ]
+            "Verse": clean_verse_text_for_response(text),
+            "StoryTitle": v["story_title"] or embedded_title
+        })
 
     return Response(
         json.dumps({"translation": translation_info, "verses": verses}, ensure_ascii=False),
@@ -141,7 +145,8 @@ def list_books():
             if not t:
                 books_dict = {book: {"chapters": [], "verses": {}} for book in STANDARD_BOOKS}
                 return Response(
-                    json.dumps({"books": STANDARD_BOOKS, "bookDetails": books_dict}, ensure_ascii=False),
+                    json.dumps({"books": list(books_dict), "bookDetails": books_dict,
+                    "bookGroups": {DEUTEROCANONICAL_BOOKS: [book for book in books_dict if get_book_category(book)]}}, ensure_ascii=False),
                     mimetype='application/json'
                 )
             cur.execute("""
@@ -166,15 +171,16 @@ def list_books():
         books_info[book][chapter].add(verse)
 
     books_dict = {}
-    for book in STANDARD_BOOKS:
-        chapters = books_info.get(book, {})
+    for book in books_info:
+        chapters = books_info[book]
         chapters_dict = {str(ch): sorted(list(vv)) for ch, vv in chapters.items()}
         books_dict[book] = {
             "chapters": sorted([int(ch) for ch in chapters_dict.keys()]),
             "verses": chapters_dict
         }
     return Response(
-        json.dumps({"books": STANDARD_BOOKS, "bookDetails": books_dict}, ensure_ascii=False),
+        json.dumps({"books": list(books_dict), "bookDetails": books_dict,
+                    "bookGroups": {DEUTEROCANONICAL_BOOKS: [book for book in books_dict if get_book_category(book)]}}, ensure_ascii=False),
         mimetype='application/json'
     )
 
@@ -212,15 +218,16 @@ def list_books_for_translation(translation):
         books_info[book][chapter].add(verse)
 
     books_dict = {}
-    for book in STANDARD_BOOKS:
-        chapters = books_info.get(book, {})
+    for book in books_info:
+        chapters = books_info[book]
         chapters_dict = {str(ch): sorted(list(vv)) for ch, vv in chapters.items()}
         books_dict[book] = {
             "chapters": sorted([int(ch) for ch in chapters_dict.keys()]),
             "verses": chapters_dict
         }
     return Response(
-        json.dumps({"books": STANDARD_BOOKS, "bookDetails": books_dict}, ensure_ascii=False),
+        json.dumps({"books": list(books_dict), "bookDetails": books_dict,
+                    "bookGroups": {DEUTEROCANONICAL_BOOKS: [book for book in books_dict if get_book_category(book)]}}, ensure_ascii=False),
         mimetype='application/json'
     )
 
@@ -260,6 +267,7 @@ def book_structure(translation):
                 "BookNameSortingOrder": bn,
                 "SortingNumber": sn,
                 "BookName": book,
+                "BookCategory": get_book_category(book),
                 "chapters": {}
             }
         if ch not in book_map[book]["chapters"]:
