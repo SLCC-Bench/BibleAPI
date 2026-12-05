@@ -5,8 +5,10 @@ import sqlite3
 import tempfile
 
 from routes.uploadBible import clean_verse_text
-from routes.verse_text import split_psalm_heading, is_psalm_start
+from routes.verse_text import merge_story_title, split_psalm_heading, is_psalm_start
 from routes.book_categories import get_book_category
+from routes.sqlite_verses import read_sqlite_verses
+from routes.translation_events import notify_translation_change
 from db import get_db_connection
 
 update_bible_bp = Blueprint('update_bible', __name__)
@@ -35,6 +37,7 @@ def update_bible():
         conn_mysql.close()
 
     upload_path = None
+    conn_sqlite = None
     try:
         if file and file.filename:
             if not (file.filename.lower().endswith('.sqlite3') or file.filename.lower().endswith('.sqlite')):
@@ -67,22 +70,7 @@ def update_bible():
             ).fetchone()
             src_year = src_year[0] if src_year else new_year
 
-            cursor.execute("PRAGMA table_info(books)")
-            columns = [row[1] for row in cursor.fetchall()]
-
-            if 'sorting_order' in columns:
-                verses_data = cursor.execute(
-                    "SELECT b.book_number, b.sorting_order, b.long_name, v.chapter, v.verse, v.text "
-                    "FROM verses v JOIN books b ON v.book_number = b.book_number"
-                ).fetchall()
-            else:
-                verses_data = cursor.execute(
-                    "SELECT b.book_number, b.book_number as sorting_order, b.long_name, v.chapter, v.verse, v.text "
-                    "FROM verses v JOIN books b ON v.book_number = b.book_number"
-                ).fetchall()
-
-            if not verses_data:
-                raise ValueError("Uploaded Bible must contain verses linked to its books.")
+            verses_data = read_sqlite_verses(cursor)
 
             verses_data = sorted(
                 verses_data,
@@ -133,7 +121,7 @@ def update_bible():
                 if is_psalm_start(clean_book, verse):
                     current_story_title = None
                 verse_text, embedded_title = split_psalm_heading(text, clean_book, verse)
-                story_title = story_titles.get((book_number, chapter, verse)) or embedded_title
+                story_title = merge_story_title(story_titles.get((book_number, chapter, verse)), embedded_title)
                 if story_title:
                     current_story_title = story_title
                 verse_records.append((
@@ -178,6 +166,7 @@ def update_bible():
                         """, verse_records[i:i + chunk_size])
 
                 conn_mysql.commit()
+                notify_translation_change()
             finally:
                 conn_mysql.close()
 
@@ -200,16 +189,21 @@ def update_bible():
                         values
                     )
                 conn_mysql.commit()
+                notify_translation_change()
             finally:
                 conn_mysql.close()
 
         return jsonify(success=True, message=f"Bible '{old_name}' updated to '{new_name}'.")
 
     except ValueError as e:
+        if conn_sqlite is not None:
+            conn_sqlite.close()
         if upload_path and os.path.exists(upload_path):
             os.remove(upload_path)
         return jsonify(success=False, error=str(e)), 400
     except Exception as e:
+        if conn_sqlite is not None:
+            conn_sqlite.close()
         if upload_path and os.path.exists(upload_path):
             os.remove(upload_path)
         return jsonify(success=False, error=f"Error updating Bible: {e}"), 400
@@ -232,6 +226,7 @@ def delete_bible():
             # Verses are removed via ON DELETE CASCADE
             cur.execute("DELETE FROM translations WHERE id = %s", (row["id"],))
         conn_mysql.commit()
+        notify_translation_change()
     except Exception as e:
         return jsonify(success=False, error=f"Error deleting Bible: {e}"), 400
     finally:

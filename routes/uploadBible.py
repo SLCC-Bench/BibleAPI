@@ -6,8 +6,10 @@ import tempfile
 
 from routes.bible import STANDARD_BOOKS
 from db import get_db_connection
-from routes.verse_text import split_psalm_heading, is_psalm_start, strip_import_annotations
+from routes.verse_text import merge_story_title, split_psalm_heading, is_psalm_start, strip_import_annotations
 from routes.book_categories import get_book_category
+from routes.sqlite_verses import read_sqlite_verses
+from routes.translation_events import notify_translation_change
 
 upload_bible_bp = Blueprint('upload_bible', __name__)
 
@@ -25,8 +27,8 @@ def clean_verse_text(text):
     cleaned = strip_import_annotations(text)
     cleaned = re.sub(r'<S>\d+</S>', '', cleaned)
     cleaned = re.sub(r'<[^>]+>', '', cleaned)
-    cleaned = re.sub(r'\[\s*(?:†?\s*\d+[\d\-:a-zA-Z†]*|#\s*[*†‡§¶]+|¶+)\s*\]', '', cleaned)
-    cleaned = re.sub(r'¶+', '', cleaned)
+    cleaned = re.sub(r'\[\s*(?:â€ ?\s*\d+[\d\-:a-zA-Zâ€ ]*|#\s*[*â€ â€¡Â§Â¶]+|Â¶+)\s*\]', '', cleaned)
+    cleaned = re.sub(r'Â¶+', '', cleaned)
     cleaned = re.sub(r'[\u2460-\u24FF]', '', cleaned)
     cleaned = re.sub(r'\s+', ' ', cleaned).strip()
     # Strip KJV marginal notes appended after the verse
@@ -59,6 +61,7 @@ def upload_bible():
     upload_path = os.path.join(tempfile.gettempdir(), file.filename)
     file.save(upload_path)
 
+    conn_sqlite = None
     try:
         conn_sqlite = sqlite3.connect(upload_path)
         cursor = conn_sqlite.cursor()
@@ -85,22 +88,7 @@ def upload_bible():
         ).fetchone()
         src_year = src_year[0] if src_year else year
 
-        cursor.execute("PRAGMA table_info(books)")
-        columns = [row[1] for row in cursor.fetchall()]
-
-        if 'sorting_order' in columns:
-            verses_data = cursor.execute(
-                "SELECT b.book_number, b.sorting_order, b.long_name, v.chapter, v.verse, v.text "
-                "FROM verses v JOIN books b ON v.book_number = b.book_number"
-            ).fetchall()
-        else:
-            verses_data = cursor.execute(
-                "SELECT b.book_number, b.book_number as sorting_order, b.long_name, v.chapter, v.verse, v.text "
-                "FROM verses v JOIN books b ON v.book_number = b.book_number"
-            ).fetchall()
-
-        if not verses_data:
-            raise ValueError("Uploaded Bible must contain verses linked to its books.")
+        verses_data = read_sqlite_verses(cursor)
 
         verses_data = sorted(
             verses_data,
@@ -150,7 +138,7 @@ def upload_bible():
             if is_psalm_start(clean_book, verse):
                 current_story_title = None
             verse_text, embedded_title = split_psalm_heading(text, clean_book, verse)
-            story_title = story_titles.get((book_number, chapter, verse)) or embedded_title
+            story_title = merge_story_title(story_titles.get((book_number, chapter, verse)), embedded_title)
             if story_title:
                 current_story_title = story_title
             verse_records.append((
@@ -193,12 +181,15 @@ def upload_bible():
                     """, records[i:i + chunk_size])
 
             conn_mysql.commit()
+            notify_translation_change()
         finally:
             conn_mysql.close()
 
         return jsonify(success=True, message="Bible saved to database.")
 
     except Exception as e:
+        if conn_sqlite is not None:
+            conn_sqlite.close()
         if os.path.exists(upload_path):
             os.remove(upload_path)
         return jsonify(success=False, error=f'Error processing Bible: {e}'), 400

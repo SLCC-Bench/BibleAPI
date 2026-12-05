@@ -3,7 +3,7 @@ import json
 import re
 
 from db import get_db_connection
-from routes.verse_text import split_psalm_heading, strip_import_annotations
+from routes.verse_text import merge_story_title, split_psalm_heading, strip_import_annotations
 from routes.book_categories import get_book_category, DEUTEROCANONICAL_BOOKS
 
 # Standard 66 book names
@@ -116,7 +116,7 @@ def load_data(translation):
             "ChapterNumber": v["chapter"],
             "VerseNumber": v["verse_number"],
             "Verse": clean_verse_text_for_response(text),
-            "StoryTitle": v["story_title"] or embedded_title
+            "StoryTitle": merge_story_title(v["story_title"], embedded_title)
         })
 
     return Response(
