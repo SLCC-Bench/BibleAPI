@@ -41,10 +41,14 @@ def install_local_security(app):
         if request.method == 'GET':
             return (request.path in {'/healthz', '/readyz', '/api/translations', '/api/languages',
                                      '/api/books', '/api/songs', '/api/download/bible/zip',
-                                     '/static/db/bible.SQLite3', '/api/registration-codes/events', '/api/translations/events'}
+                                     '/static/db/bible.SQLite3', '/api/registration-codes/events',
+                                     '/api/translations/events', '/api/pricing', '/api/pricing/events'}
                     or request.path.startswith(('/api/verses/', '/api/books/', '/api/book-structure/', '/api/songs/')))
         return request.method == 'POST' and request.path in {
-            '/api/registration-codes/check', '/api/registration-codes/redeem', '/api/songs',
+            '/api/registration-codes/check', '/api/registration-codes/redeem',
+            '/api/registration-codes/purchase-activate', '/api/registration-codes/start-trial',
+            '/api/registration-codes/send-backup-email',
+            '/api/songs',
         }
 
     @app.before_request

@@ -120,6 +120,7 @@ def init_db():
                     device_id         VARCHAR(255) NULL,
                     hardware_device_id CHAR(64) NULL,
                     allow_code_replacement TINYINT(1) NOT NULL DEFAULT 0,
+                    created_at        TIMESTAMP NULL DEFAULT CURRENT_TIMESTAMP,
                     UNIQUE KEY uq_registration_code (registration_code(100)),
                     UNIQUE KEY uq_device_id (device_id),
                     UNIQUE KEY uq_hardware_device_id (hardware_device_id)
@@ -164,6 +165,37 @@ def init_db():
             except pymysql.MySQLError as error:
                 if error.args[0] != 1061:  # Index already exists.
                     raise
+            try:
+                cur.execute("ALTER TABLE RegistrationCodes ADD COLUMN payment_order_id VARCHAR(64) NULL")
+                conn.commit()
+            except pymysql.MySQLError as error:
+                if error.args[0] != 1060:
+                    raise
+            try:
+                cur.execute("ALTER TABLE RegistrationCodes ADD UNIQUE KEY uq_payment_order_id (payment_order_id)")
+                conn.commit()
+            except pymysql.MySQLError as error:
+                if error.args[0] != 1061:
+                    raise
+            try:
+                cur.execute("ALTER TABLE RegistrationCodes ADD COLUMN created_at TIMESTAMP NULL DEFAULT CURRENT_TIMESTAMP")
+                conn.commit()
+            except pymysql.MySQLError as error:
+                if error.args[0] != 1060:
+                    raise
+
+            cur.execute("""
+                CREATE TABLE IF NOT EXISTS PricingSettings (
+                    setting_key VARCHAR(64) NOT NULL PRIMARY KEY,
+                    amount_php  DECIMAL(10,2) NOT NULL,
+                    updated_at  TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+                ) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci
+            """)
+            cur.execute("""
+                INSERT IGNORE INTO PricingSettings (setting_key, amount_php)
+                VALUES ('app_registration_price_php', 1899.00),
+                       ('bible_translation_price_php', 199.00)
+            """)
         conn.commit()
     finally:
         conn.close()

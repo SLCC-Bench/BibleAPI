@@ -25,9 +25,10 @@ class LocalSecurityTests(unittest.TestCase):
                 patch.object(local_security.Path, 'read_text', return_value=self.credentials):
             local_security.install_local_security(app)
         for index, path in enumerate(['/api/translations', '/api/registration-codes/check',
-                                      '/api/registration-codes/events', '/api/users',
+                                      '/api/registration-codes/events', '/api/pricing',
+                                      '/api/pricing/events', '/api/users',
                                       '/api/registration-codes/1/replacement']):
-            app.add_url_rule(path, f'test_{index}', lambda: jsonify(ok=True), methods=['GET', 'POST'])
+            app.add_url_rule(path, f'test_{index}', lambda: jsonify(ok=True), methods=['GET', 'POST', 'PUT'])
         self.client = app.test_client()
 
     def login(self, password='test-password'):
@@ -64,8 +65,10 @@ class LocalSecurityTests(unittest.TestCase):
         self.assertEqual(self.client.get('/api/translations', headers=headers).status_code, 200)
         self.assertEqual(self.client.post('/api/registration-codes/check', headers=headers).status_code, 200)
         self.assertEqual(self.client.get('/api/registration-codes/events', headers=headers).status_code, 200)
+        self.assertEqual(self.client.get('/api/pricing/events', headers=headers).status_code, 200)
         self.assertEqual(self.client.get('/api/users', headers=headers).status_code, 401)
         self.assertEqual(self.client.post('/api/registration-codes/1/replacement', headers=headers).status_code, 401)
+        self.assertEqual(self.client.put('/api/pricing', headers=headers).status_code, 401)
         self.assertEqual(self.client.get('/api/translations', headers={'X-Praisehub-Token': 'wrong'}).status_code, 401)
 
     def test_login_csrf_rate_limit_and_network_origin_boundaries(self):

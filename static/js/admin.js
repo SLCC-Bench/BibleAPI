@@ -43,17 +43,11 @@ document.addEventListener('DOMContentLoaded', async function() {
     function setActiveTab(active) {
         const tabs = { user: tabUser, bible: tabBible, language: tabLanguage, song: tabSong, regCode: tabRegCode };
         const sections = { user: userSection, bible: bibleSection, language: languageSection, song: songSection, regCode: regCodeSection };
-        const activeColors = {
-            user: 'bg-blue-600 text-white hover:bg-blue-700',
-            bible: 'bg-green-600 text-white hover:bg-green-700',
-            language: 'bg-purple-600 text-white hover:bg-purple-700',
-            song: 'bg-orange-600 text-white hover:bg-orange-700',
-            regCode: 'bg-teal-600 text-white hover:bg-teal-700'
-        };
-        const inactiveColor = 'bg-blue-100 text-blue-700 hover:bg-blue-200';
         Object.keys(tabs).forEach(key => {
-            tabs[key].className = `flex-1 py-3 text-lg font-semibold transition ${key === active ? activeColors[key] : inactiveColor}`;
-            sections[key].style.display = key === active ? '' : 'none';
+            const isActive = key === active;
+            tabs[key].className = `ph-nav-btn${isActive ? ' is-active' : ''}`;
+            tabs[key].setAttribute('aria-current', isActive ? 'page' : 'false');
+            sections[key].style.display = isActive ? '' : 'none';
         });
     }
 
@@ -61,7 +55,108 @@ document.addEventListener('DOMContentLoaded', async function() {
     tabBible.onclick = () => setActiveTab('bible');
     tabLanguage.onclick = () => { setActiveTab('language'); fetchLanguages(); };
     tabSong.onclick = () => { setActiveTab('song'); if (window.fetchSongs) window.fetchSongs(); };
-    tabRegCode.onclick = () => { setActiveTab('regCode'); fetchRegCodes(); };
+    tabRegCode.onclick = () => { setActiveTab('regCode'); fetchRegCodes(); fetchPricing(); fetchMailSettings(); };
+
+    function renderMailSettingsStatus(data) {
+        const senderInput = document.getElementById('gmailSenderInput');
+        const dot = document.getElementById('gmailSmtpStatusDot');
+        const text = document.getElementById('gmailSmtpStatusText');
+        if (senderInput && data?.sender_email) senderInput.value = data.sender_email;
+        if (dot && text) {
+            if (data?.smtp_configured) {
+                dot.className = 'w-2 h-2 rounded-full bg-emerald-500';
+                text.textContent = `Gmail SMTP Ready (${data.daily_limit || 500}/day failover)`;
+            } else {
+                dot.className = 'w-2 h-2 rounded-full bg-amber-500';
+                text.textContent = 'Gmail SMTP not configured (500/day failover)';
+            }
+        }
+    }
+
+    async function fetchMailSettings() {
+        try {
+            const res = await fetch('/api/mail-settings');
+            if (!res.ok) return;
+            renderMailSettingsStatus(await res.json());
+        } catch {}
+    }
+
+    const saveMailSettingsBtn = document.getElementById('saveMailSettingsBtn');
+    if (saveMailSettingsBtn) {
+        saveMailSettingsBtn.onclick = async () => {
+            const senderEmail = (document.getElementById('gmailSenderInput')?.value || '').trim();
+            const pwInput = document.getElementById('gmailAppPasswordInput');
+            const appPassword = (pwInput?.value || '').trim();
+            saveMailSettingsBtn.disabled = true;
+            try {
+                const res = await fetch('/api/mail-settings', {
+                    method: 'PUT',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        sender_email: senderEmail,
+                        ...(appPassword ? { app_password: appPassword } : {}),
+                    }),
+                });
+                const data = await res.json();
+                if (!res.ok || !data.success) {
+                    showToast(data.error || 'Failed to save Gmail SMTP settings.', 'error');
+                } else {
+                    if (pwInput) pwInput.value = '';
+                    renderMailSettingsStatus(data);
+                    showToast('Gmail SMTP failover settings saved to TiDB.', 'success');
+                }
+            } catch {
+                showToast('Network error saving Gmail SMTP settings.', 'error');
+            } finally {
+                saveMailSettingsBtn.disabled = false;
+            }
+        };
+    }
+
+    async function fetchPricing() {
+        try {
+            const res = await fetch('/api/pricing');
+            if (!res.ok) return;
+            const data = await res.json();
+            const appInput = document.getElementById('appRegistrationPriceInput');
+            const bibleInput = document.getElementById('bibleTranslationPriceInput');
+            if (appInput && data.app_registration_price_php != null) appInput.value = data.app_registration_price_php;
+            if (bibleInput && data.bible_translation_price_php != null) bibleInput.value = data.bible_translation_price_php;
+        } catch {}
+    }
+
+    const savePricingBtn = document.getElementById('savePricingBtn');
+    if (savePricingBtn) {
+        savePricingBtn.onclick = async () => {
+            const appVal = Number(document.getElementById('appRegistrationPriceInput')?.value);
+            const bibleVal = Number(document.getElementById('bibleTranslationPriceInput')?.value);
+            if (!Number.isFinite(appVal) || appVal < 1 || !Number.isFinite(bibleVal) || bibleVal < 1) {
+                showToast('Enter valid positive PHP prices.', 'error');
+                return;
+            }
+            savePricingBtn.disabled = true;
+            try {
+                const res = await fetch('/api/pricing', {
+                    method: 'PUT',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        app_registration_price_php: appVal,
+                        bible_translation_price_php: bibleVal,
+                    }),
+                });
+                const data = await res.json();
+                if (!res.ok || !data.success) {
+                    showToast(data.error || 'Failed to save pricing.', 'error');
+                } else {
+                    showToast(`Saved prices: App ₱${data.app_registration_price_php}, Translation ₱${data.bible_translation_price_php}`, 'success');
+                }
+            } catch {
+                showToast('Network error saving pricing.', 'error');
+            } finally {
+                savePricingBtn.disabled = false;
+            }
+        };
+    }
 
     // Default to User tab
     setActiveTab('user');
@@ -756,17 +851,31 @@ document.getElementById('closeBibleViewer').onclick = function() {
         return `${days} Days`;
     }
 
+    function formatCreatedAt(raw) {
+        if (!raw) return '<span class="text-gray-400">—</span>';
+        const d = new Date(raw);
+        if (Number.isNaN(d.getTime())) return String(raw);
+        return d.toLocaleString(undefined, {
+            year: 'numeric',
+            month: 'short',
+            day: 'numeric',
+            hour: '2-digit',
+            minute: '2-digit',
+        });
+    }
+
     function renderRegCodesTable() {
         const search = document.getElementById('regCodeSearch').value.trim().toLowerCase();
         const filtered = regCodeList.filter(c =>
             c.registration_code.toLowerCase().includes(search) ||
             c.registration_type.toLowerCase().includes(search) ||
+            (c.created_at || '').toLowerCase().includes(search) ||
             (c.expiration_date || '').toLowerCase().includes(search)
         );
         const tbody = document.getElementById('regCodesTbody');
         tbody.innerHTML = '';
         if (!filtered.length) {
-            tbody.innerHTML = '<tr><td colspan="8" class="px-4 py-6 text-center text-gray-400">No registration codes found.</td></tr>';
+            tbody.innerHTML = '<tr><td colspan="9" class="px-4 py-6 text-center text-gray-400">No registration codes found.</td></tr>';
             return;
         }
         filtered.forEach(c => {
@@ -839,6 +948,13 @@ document.getElementById('closeBibleViewer').onclick = function() {
             tdDuration.innerHTML = c.registration_type === 'trial' ? trialDaysLabel(c.trial_days) : '<span class="text-gray-400">—</span>';
             tr.appendChild(tdDuration);
 
+            // Date Created
+            const tdCreated = document.createElement('td');
+            tdCreated.className = 'px-4 py-2 text-sm text-gray-600 whitespace-nowrap';
+            tdCreated.innerHTML = formatCreatedAt(c.created_at);
+            if (c.created_at) tdCreated.title = c.created_at;
+            tr.appendChild(tdCreated);
+
             // Expiry
             const tdExpiry = document.createElement('td');
             tdExpiry.className = 'px-4 py-2 text-sm';
@@ -875,12 +991,12 @@ document.getElementById('closeBibleViewer').onclick = function() {
 
             // Actions
             const tdActions = document.createElement('td');
-            tdActions.className = 'px-4 py-2 flex items-center gap-2';
+            tdActions.className = 'px-4 py-2 flex items-center justify-end gap-2';
 
             if (c.is_used && (c.device_id || c.hardware_device_id)) {
                 const replacementBtn = document.createElement('button');
                 replacementBtn.type = 'button';
-                replacementBtn.className = 'text-blue-600 hover:text-blue-800 transition text-xs font-medium whitespace-nowrap';
+                replacementBtn.className = 'text-[#504B38] hover:text-[#1F1E1A] underline underline-offset-2 transition text-xs font-semibold whitespace-nowrap';
                 replacementBtn.textContent = c.allow_code_replacement ? 'Cancel code change' : 'Allow another code';
                 replacementBtn.setAttribute('aria-pressed', String(Boolean(c.allow_code_replacement)));
                 replacementBtn.onclick = async () => {
@@ -1015,11 +1131,11 @@ document.getElementById('closeBibleViewer').onclick = function() {
         const isTrial = type === 'trial';
         // Type button active states
         document.getElementById('typeBtnTrial').className = isTrial
-            ? 'regtype-btn flex-1 flex flex-col items-center gap-1 py-3 px-2 rounded-xl border-2 border-yellow-400 bg-yellow-400 text-white transition font-semibold text-sm shadow'
-            : 'regtype-btn flex-1 flex flex-col items-center gap-1 py-3 px-2 rounded-xl border-2 border-gray-200 bg-white text-gray-500 transition font-semibold text-sm hover:border-yellow-400 hover:text-yellow-600';
+            ? 'regtype-btn flex-1 flex flex-col items-center gap-1 py-3 px-2 rounded-xl border-2 border-[#504B38] bg-[#504B38] text-white transition font-semibold text-sm shadow-sm'
+            : 'regtype-btn flex-1 flex flex-col items-center gap-1 py-3 px-2 rounded-xl border-2 border-[#E5E3DC] bg-white text-[#525047] transition font-semibold text-sm hover:border-[#B9B28A] hover:text-[#1F1E1A]';
         document.getElementById('typeBtnPermanent').className = !isTrial
-            ? 'regtype-btn flex-1 flex flex-col items-center gap-1 py-3 px-2 rounded-xl border-2 border-blue-500 bg-blue-500 text-white transition font-semibold text-sm shadow'
-            : 'regtype-btn flex-1 flex flex-col items-center gap-1 py-3 px-2 rounded-xl border-2 border-gray-200 bg-white text-gray-500 transition font-semibold text-sm hover:border-blue-400 hover:text-blue-600';
+            ? 'regtype-btn flex-1 flex flex-col items-center gap-1 py-3 px-2 rounded-xl border-2 border-[#504B38] bg-[#504B38] text-white transition font-semibold text-sm shadow-sm'
+            : 'regtype-btn flex-1 flex flex-col items-center gap-1 py-3 px-2 rounded-xl border-2 border-[#E5E3DC] bg-white text-[#525047] transition font-semibold text-sm hover:border-[#B9B28A] hover:text-[#1F1E1A]';
         // Show/hide duration and permanent note
         document.getElementById('trialDurationSection').style.display = isTrial ? '' : 'none';
         document.getElementById('permanentNote').classList.toggle('hidden', isTrial);
@@ -1035,8 +1151,8 @@ document.getElementById('closeBibleViewer').onclick = function() {
         document.querySelectorAll('.duration-btn').forEach(btn => {
             const active = btn.dataset.days === String(days);
             btn.className = active
-                ? 'duration-btn py-2 rounded-lg border-2 border-teal-500 bg-teal-500 text-white text-sm font-semibold transition'
-                : 'duration-btn py-2 rounded-lg border-2 border-gray-200 bg-white text-gray-500 text-sm font-semibold hover:border-teal-400 hover:text-teal-700 transition';
+                ? 'duration-btn py-2 rounded-lg border border-[#504B38] bg-[#504B38] text-white text-xs font-semibold transition'
+                : 'duration-btn py-2 rounded-lg border border-[#D8D5CC] bg-white text-[#525047] text-xs font-semibold hover:border-[#504B38] hover:text-[#1F1E1A] transition';
         });
     }
 
