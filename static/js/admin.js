@@ -119,9 +119,13 @@ document.addEventListener('DOMContentLoaded', async function() {
             if (!res.ok) return;
             const data = await res.json();
             const appInput = document.getElementById('appRegistrationPriceInput');
+            const appPrevInput = document.getElementById('appRegistrationPrevPriceInput');
             const bibleInput = document.getElementById('bibleTranslationPriceInput');
+            const biblePrevInput = document.getElementById('bibleTranslationPrevPriceInput');
             if (appInput && data.app_registration_price_php != null) appInput.value = data.app_registration_price_php;
+            if (appPrevInput) appPrevInput.value = data.app_registration_previous_price_php != null ? data.app_registration_previous_price_php : '';
             if (bibleInput && data.bible_translation_price_php != null) bibleInput.value = data.bible_translation_price_php;
+            if (biblePrevInput) biblePrevInput.value = data.bible_translation_previous_price_php != null ? data.bible_translation_previous_price_php : '';
         } catch {}
     }
 
@@ -130,8 +134,17 @@ document.addEventListener('DOMContentLoaded', async function() {
         savePricingBtn.onclick = async () => {
             const appVal = Number(document.getElementById('appRegistrationPriceInput')?.value);
             const bibleVal = Number(document.getElementById('bibleTranslationPriceInput')?.value);
+            const appPrevRaw = String(document.getElementById('appRegistrationPrevPriceInput')?.value ?? '').trim();
+            const biblePrevRaw = String(document.getElementById('bibleTranslationPrevPriceInput')?.value ?? '').trim();
+            const appPrevVal = appPrevRaw === '' ? null : Number(appPrevRaw);
+            const biblePrevVal = biblePrevRaw === '' ? null : Number(biblePrevRaw);
             if (!Number.isFinite(appVal) || appVal < 1 || !Number.isFinite(bibleVal) || bibleVal < 1) {
                 showToast('Enter valid positive PHP prices.', 'error');
+                return;
+            }
+            if ((appPrevVal !== null && (!Number.isFinite(appPrevVal) || appPrevVal < 0))
+                || (biblePrevVal !== null && (!Number.isFinite(biblePrevVal) || biblePrevVal < 0))) {
+                showToast('Previous prices must be empty or a valid non-negative PHP amount.', 'error');
                 return;
             }
             savePricingBtn.disabled = true;
@@ -141,14 +154,18 @@ document.addEventListener('DOMContentLoaded', async function() {
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({
                         app_registration_price_php: appVal,
+                        app_registration_previous_price_php: appPrevVal === 0 ? null : appPrevVal,
                         bible_translation_price_php: bibleVal,
+                        bible_translation_previous_price_php: biblePrevVal === 0 ? null : biblePrevVal,
                     }),
                 });
                 const data = await res.json();
                 if (!res.ok || !data.success) {
                     showToast(data.error || 'Failed to save pricing.', 'error');
                 } else {
-                    showToast(`Saved prices: App ₱${data.app_registration_price_php}, Translation ₱${data.bible_translation_price_php}`, 'success');
+                    const appPrevNote = data.app_registration_previous_price_php ? ` (was ₱${data.app_registration_previous_price_php})` : '';
+                    const biblePrevNote = data.bible_translation_previous_price_php ? ` (was ₱${data.bible_translation_previous_price_php})` : '';
+                    showToast(`Saved prices: App ₱${data.app_registration_price_php}${appPrevNote}, Translation ₱${data.bible_translation_price_php}${biblePrevNote}`, 'success');
                 }
             } catch {
                 showToast('Network error saving pricing.', 'error');

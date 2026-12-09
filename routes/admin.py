@@ -24,6 +24,10 @@ DEFAULT_PRICING_PHP = {
     'app_registration_price_php': 1899.0,
     'bible_translation_price_php': 199.0,
 }
+OPTIONAL_PREVIOUS_PRICING_KEYS = (
+    'app_registration_previous_price_php',
+    'bible_translation_previous_price_php',
+)
 _CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'
 
 _HMAC_SECRET = os.environ.get('HMAC_SECRET', 'praisehub-secret-key').encode('utf-8')
@@ -586,14 +590,30 @@ def _read_pricing(cur, conn):
     _ensure_pricing_settings(cur, conn)
     cur.execute("SELECT setting_key, amount_php FROM PricingSettings")
     out = dict(DEFAULT_PRICING_PHP)
+    for key in OPTIONAL_PREVIOUS_PRICING_KEYS:
+        out[key] = None
     for row in cur.fetchall() or []:
         key = row.get('setting_key')
         if key in out:
             try:
-                out[key] = float(row['amount_php'])
+                val = float(row['amount_php'])
+                if key in OPTIONAL_PREVIOUS_PRICING_KEYS and val < 1:
+                    out[key] = None
+                else:
+                    out[key] = val
             except (TypeError, ValueError):
                 pass
     return out
+
+
+def _pricing_response_payload(pricing):
+    return {
+        'app_registration_price_php': pricing['app_registration_price_php'],
+        'bible_translation_price_php': pricing['bible_translation_price_php'],
+        'app_registration_previous_price_php': pricing.get('app_registration_previous_price_php'),
+        'bible_translation_previous_price_php': pricing.get('bible_translation_previous_price_php'),
+        'currency': 'PHP',
+    }
 
 
 def _generate_registration_code():
@@ -608,11 +628,7 @@ def get_pricing():
         with _pricing_changes:
             if _pricing_cache and (time.monotonic() - _pricing_cache_at) < 30.0:
                 cached = dict(_pricing_cache)
-                return jsonify(
-                    app_registration_price_php=cached['app_registration_price_php'],
-                    bible_translation_price_php=cached['bible_translation_price_php'],
-                    currency='PHP',
-                )
+                return jsonify(**_pricing_response_payload(cached))
     conn = get_db_connection()
     try:
         with conn.cursor() as cur:
@@ -620,11 +636,7 @@ def get_pricing():
         with _pricing_changes:
             _pricing_cache = dict(pricing)
             _pricing_cache_at = time.monotonic()
-        return jsonify(
-            app_registration_price_php=pricing['app_registration_price_php'],
-            bible_translation_price_php=pricing['bible_translation_price_php'],
-            currency='PHP',
-        )
+        return jsonify(**_pricing_response_payload(pricing))
     except Exception as e:
         conn.rollback()
         return jsonify(error=str(e)), 500
@@ -636,6 +648,7 @@ def get_pricing():
 def update_pricing():
     data = request.json or {}
     updates = {}
+    deletes = []
     for key in DEFAULT_PRICING_PHP:
         if key in data:
             try:
@@ -646,8 +659,25 @@ def update_pricing():
                 return jsonify(success=False, error=f'{key} must be between 1 and 1,000,000 PHP.'), 400
             updates[key] = val
 
-    if not updates:
-        return jsonify(success=False, error='Provide app_registration_price_php and/or bible_translation_price_php.'), 400
+    for key in OPTIONAL_PREVIOUS_PRICING_KEYS:
+        if key in data:
+            raw = data[key]
+            if raw is None or raw == '' or str(raw).strip() == '':
+                deletes.append(key)
+                continue
+            try:
+                val = round(float(raw), 2)
+            except (TypeError, ValueError):
+                return jsonify(success=False, error=f'{key} must be a valid number or empty.'), 400
+            if val == 0:
+                deletes.append(key)
+                continue
+            if val < 1 or val > 1000000:
+                return jsonify(success=False, error=f'{key} must be empty or between 1 and 1,000,000 PHP.'), 400
+            updates[key] = val
+
+    if not updates and not deletes:
+        return jsonify(success=False, error='Provide pricing fields to update.'), 400
 
     conn = get_db_connection()
     try:
@@ -659,15 +689,12 @@ def update_pricing():
                     VALUES (%s, %s)
                     ON DUPLICATE KEY UPDATE amount_php = VALUES(amount_php)
                 """, (key, val))
+            for key in deletes:
+                cur.execute("DELETE FROM PricingSettings WHERE setting_key = %s", (key,))
             conn.commit()
             pricing = _read_pricing(cur, conn)
         _notify_pricing_changed(pricing)
-        return jsonify(
-            success=True,
-            app_registration_price_php=pricing['app_registration_price_php'],
-            bible_translation_price_php=pricing['bible_translation_price_php'],
-            currency='PHP',
-        )
+        return jsonify(success=True, **_pricing_response_payload(pricing))
     except Exception as e:
         conn.rollback()
         return jsonify(success=False, error=str(e)), 500

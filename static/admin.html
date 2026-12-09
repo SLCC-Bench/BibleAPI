@@ -379,14 +379,28 @@
                         <label for="appRegistrationPriceInput" class="text-[11px] font-bold text-[#6B685E] uppercase tracking-wider">App Registration (One-time)</label>
                         <div class="relative">
                             <span class="absolute left-3 top-1/2 -translate-y-1/2 text-sm font-semibold text-[#7A766B] pointer-events-none">₱</span>
-                            <input type="number" id="appRegistrationPriceInput" min="1" max="1000000" step="1" value="1899" class="ph-input rounded-lg pl-7 pr-3 py-2 w-44 text-sm font-semibold tabular-nums">
+                            <input type="number" id="appRegistrationPriceInput" min="1" max="1000000" step="1" value="1899" class="ph-input rounded-lg pl-7 pr-3 py-2 w-40 text-sm font-semibold tabular-nums">
+                        </div>
+                    </div>
+                    <div class="flex flex-col gap-1">
+                        <label for="appRegistrationPrevPriceInput" class="text-[11px] font-bold text-[#6B685E] uppercase tracking-wider">App Previous Price</label>
+                        <div class="relative">
+                            <span class="absolute left-3 top-1/2 -translate-y-1/2 text-sm font-semibold text-[#7A766B] pointer-events-none">₱</span>
+                            <input type="number" id="appRegistrationPrevPriceInput" min="0" max="1000000" step="1" placeholder="None" class="ph-input rounded-lg pl-7 pr-3 py-2 w-40 text-sm font-semibold tabular-nums">
                         </div>
                     </div>
                     <div class="flex flex-col gap-1">
                         <label for="bibleTranslationPriceInput" class="text-[11px] font-bold text-[#6B685E] uppercase tracking-wider">Bible Translation (Each)</label>
                         <div class="relative">
                             <span class="absolute left-3 top-1/2 -translate-y-1/2 text-sm font-semibold text-[#7A766B] pointer-events-none">₱</span>
-                            <input type="number" id="bibleTranslationPriceInput" min="1" max="1000000" step="1" value="199" class="ph-input rounded-lg pl-7 pr-3 py-2 w-44 text-sm font-semibold tabular-nums">
+                            <input type="number" id="bibleTranslationPriceInput" min="1" max="1000000" step="1" value="199" class="ph-input rounded-lg pl-7 pr-3 py-2 w-40 text-sm font-semibold tabular-nums">
+                        </div>
+                    </div>
+                    <div class="flex flex-col gap-1">
+                        <label for="bibleTranslationPrevPriceInput" class="text-[11px] font-bold text-[#6B685E] uppercase tracking-wider">Bible Previous Price</label>
+                        <div class="relative">
+                            <span class="absolute left-3 top-1/2 -translate-y-1/2 text-sm font-semibold text-[#7A766B] pointer-events-none">₱</span>
+                            <input type="number" id="bibleTranslationPrevPriceInput" min="0" max="1000000" step="1" placeholder="None" class="ph-input rounded-lg pl-7 pr-3 py-2 w-40 text-sm font-semibold tabular-nums">
                         </div>
                     </div>
                     <button type="button" id="savePricingBtn" class="ph-btn-primary px-5 py-2 rounded-lg text-sm font-semibold shadow-sm">Save Prices</button>
