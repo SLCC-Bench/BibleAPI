@@ -77,6 +77,7 @@ class Cursor:
 class Connection:
     def __init__(self, row):
         row.setdefault('allow_code_replacement', 0)
+        row.setdefault('allow_song_sync', 0)
         self.row = row
         self.rows = [row]
         self.original = deepcopy(row)

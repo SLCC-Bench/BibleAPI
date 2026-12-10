@@ -55,7 +55,57 @@ _schema_ready = {
     'payment_order': False,
     'created_at': False,
     'mail': False,
+    'buyer_email_hash': False,
+    'allow_song_sync': False,
+    'trial_history': False,
+    'bible_purchases': False,
 }
+
+
+def _normalize_translation_key(raw):
+    base = os.path.basename(str(raw or '').strip())
+    base = re.sub(r'\.(?:json|sqlite3)$', '', base, flags=re.IGNORECASE)
+    base = re.sub(r'[_-]+', ' ', base)
+    return re.sub(r'\s+', ' ', base).strip().lower()
+
+
+def _ensure_bible_purchases_table(cur, conn):
+    if _schema_ready['bible_purchases']:
+        return
+    with _schema_lock:
+        if _schema_ready['bible_purchases']:
+            return
+        cur.execute("""
+            CREATE TABLE IF NOT EXISTS RegistrationBiblePurchases (
+                id INT AUTO_INCREMENT PRIMARY KEY,
+                registration_code_id INT NOT NULL,
+                registration_code VARCHAR(64) NOT NULL,
+                translation_key VARCHAR(160) NOT NULL,
+                translation_name VARCHAR(200) NOT NULL,
+                payment_order_id VARCHAR(64) NULL,
+                purchased_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                UNIQUE KEY uq_reg_translation (registration_code_id, translation_key),
+                INDEX idx_reg_code (registration_code),
+                INDEX idx_payment_order (payment_order_id)
+            )
+        """)
+        conn.commit()
+        _schema_ready['bible_purchases'] = True
+
+
+def _transfer_bible_purchases(cur, conn, old_reg_id, new_reg_id, new_reg_code):
+    """Carry over purchased Bible translations when a device upgrades or replaces its code."""
+    if not old_reg_id or not new_reg_id or old_reg_id == new_reg_id:
+        return
+    try:
+        _ensure_bible_purchases_table(cur, conn)
+        cur.execute("""
+            UPDATE IGNORE RegistrationBiblePurchases
+            SET registration_code_id = %s, registration_code = %s
+            WHERE registration_code_id = %s
+        """, (new_reg_id, new_reg_code, old_reg_id))
+    except Exception:
+        pass
 
 
 def _notify_registration_changed():
@@ -142,8 +192,15 @@ def hash_hardware_id(hardware_id):
     return hmac.new(_HMAC_SECRET, b'praisehub:hardware:v1\0' + hardware_id.encode('ascii'), hashlib.sha256).hexdigest()
 
 
+def hash_buyer_email(email):
+    normalized = _normalize_email(email)
+    if not normalized:
+        return None
+    return hmac.new(_HMAC_SECRET, b'praisehub:email:v1\0' + normalized.encode('utf-8'), hashlib.sha256).hexdigest()
+
+
 def _expired(row):
-    return (row['registration_type'] == 'trial' and row['expiration_date'] is not None
+    return (row['expiration_date'] is not None
             and date.today() > row['expiration_date'])
 
 
@@ -218,6 +275,106 @@ def _can_replace_code(cur, row):
         raise
 
 
+def _ensure_allow_song_sync_column(cur, conn):
+    if _schema_ready['allow_song_sync']:
+        return
+    with _schema_lock:
+        if _schema_ready['allow_song_sync']:
+            return
+        try:
+            cur.execute("ALTER TABLE RegistrationCodes ADD COLUMN allow_song_sync TINYINT(1) NOT NULL DEFAULT 0")
+            conn.commit()
+        except Exception as error:
+            if not error.args or error.args[0] != 1060:
+                conn.rollback()
+                return
+        _schema_ready['allow_song_sync'] = True
+
+
+def _can_sync_songs(cur, row):
+    # Default is not allowed; older schemas without the column also return False.
+    try:
+        cur.execute("SELECT allow_song_sync FROM RegistrationCodes WHERE id = %s", (row['id'],))
+        permission = cur.fetchone()
+        return bool(permission and permission.get('allow_song_sync'))
+    except Exception as error:
+        if (error.args and error.args[0] == 1054) or isinstance(error, KeyError):
+            return False
+        raise
+
+
+def _ensure_trial_history_table(cur, conn):
+    if _schema_ready['trial_history']:
+        return
+    with _schema_lock:
+        if _schema_ready['trial_history']:
+            return
+        try:
+            cur.execute("""
+                CREATE TABLE IF NOT EXISTS DeviceTrialHistory (
+                    id                 INT AUTO_INCREMENT PRIMARY KEY,
+                    hardware_device_id VARCHAR(64) NULL,
+                    device_id          VARCHAR(64) NULL,
+                    trial_count        INT NOT NULL DEFAULT 1,
+                    allow_re_trial     TINYINT(1) NOT NULL DEFAULT 0,
+                    last_trial_at      TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+                    UNIQUE KEY uq_trial_hardware (hardware_device_id),
+                    INDEX idx_trial_device (device_id)
+                ) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci
+            """)
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            return
+        _schema_ready['trial_history'] = True
+
+
+def _lookup_trial_history(cur, hashed_device, hashed_hardware):
+    try:
+        if hashed_hardware:
+            cur.execute("""
+                SELECT id, hardware_device_id, device_id, trial_count, allow_re_trial
+                FROM DeviceTrialHistory
+                WHERE hardware_device_id = %s
+            """, (hashed_hardware,))
+            row = cur.fetchone()
+            if row:
+                return row
+        if hashed_device:
+            cur.execute("""
+                SELECT id, hardware_device_id, device_id, trial_count, allow_re_trial
+                FROM DeviceTrialHistory
+                WHERE device_id = %s
+            """, (hashed_device,))
+            return cur.fetchone()
+    except Exception as error:
+        if (error.args and error.args[0] in (1054, 1146)) or isinstance(error, KeyError):
+            return None
+        raise
+    return None
+
+
+def _upsert_trial_history(cur, hashed_device, hashed_hardware, *, allow_re_trial=None, increment_trial=False):
+    existing = _lookup_trial_history(cur, hashed_device, hashed_hardware)
+    if existing:
+        next_count = int(existing.get('trial_count') or 0) + (1 if increment_trial else 0)
+        next_allow = int(bool(existing.get('allow_re_trial'))) if allow_re_trial is None else (1 if allow_re_trial else 0)
+        next_hw = existing.get('hardware_device_id') or hashed_hardware
+        next_dev = existing.get('device_id') or hashed_device
+        cur.execute("""
+            UPDATE DeviceTrialHistory
+            SET hardware_device_id = %s, device_id = %s, trial_count = %s, allow_re_trial = %s
+            WHERE id = %s
+        """, (next_hw, next_dev, next_count, next_allow, existing['id']))
+        return
+    init_count = 1 if increment_trial else 0
+    init_allow = 1 if allow_re_trial else 0
+    cur.execute("""
+        INSERT INTO DeviceTrialHistory (hardware_device_id, device_id, trial_count, allow_re_trial)
+        VALUES (%s, %s, %s, %s)
+    """, (hashed_hardware, hashed_device, init_count, init_allow))
+
+
 def _lookup_by_device(cur, device_id):
     """
     Look up a RegistrationCodes row by device_id.
@@ -275,25 +432,157 @@ def _format_timestamp(val):
     return str(val)
 
 
+def _ensure_buyer_email_hash_column(cur, conn):
+    if _schema_ready['buyer_email_hash']:
+        return
+    with _schema_lock:
+        if _schema_ready['buyer_email_hash']:
+            return
+        try:
+            cur.execute("ALTER TABLE RegistrationCodes ADD COLUMN buyer_email_hash VARCHAR(64) NULL")
+            conn.commit()
+        except Exception as error:
+            if not error.args or error.args[0] != 1060:
+                conn.rollback()
+                return
+        try:
+            cur.execute("ALTER TABLE RegistrationCodes ADD INDEX idx_buyer_email_hash (buyer_email_hash)")
+            conn.commit()
+        except Exception as error:
+            if not error.args or error.args[0] != 1061:
+                conn.rollback()
+                return
+        _schema_ready['buyer_email_hash'] = True
+
+
 @admin_bp.route('/api/registration-codes', methods=['GET'])
 def get_registration_codes():
+    email_filter = (request.args.get('email') or '').strip()
     conn = get_db_connection()
     try:
         with conn.cursor() as cur:
             _ensure_created_at_column(cur, conn)
-            cur.execute("""
-                SELECT id, registration_code, registration_type,
-                       trial_days, expiration_date, is_used, device_id,
-                       hardware_device_id, allow_code_replacement, created_at
-                FROM RegistrationCodes
-                ORDER BY id DESC
-            """)
+            _ensure_buyer_email_hash_column(cur, conn)
+            _ensure_allow_song_sync_column(cur, conn)
+            _ensure_trial_history_table(cur, conn)
+            if email_filter:
+                email_hash = hash_buyer_email(email_filter)
+                if not email_hash:
+                    return jsonify(codes=[], email_hash=None)
+                cur.execute("""
+                    SELECT id, registration_code, registration_type,
+                           trial_days, expiration_date, is_used, device_id,
+                           hardware_device_id, allow_code_replacement, allow_song_sync,
+                           created_at, buyer_email_hash
+                    FROM RegistrationCodes
+                    WHERE buyer_email_hash = %s
+                    ORDER BY id DESC
+                """, (email_hash,))
+            else:
+                cur.execute("""
+                    SELECT id, registration_code, registration_type,
+                           trial_days, expiration_date, is_used, device_id,
+                           hardware_device_id, allow_code_replacement, allow_song_sync,
+                           created_at, buyer_email_hash
+                    FROM RegistrationCodes
+                    ORDER BY id DESC
+                """)
             rows = cur.fetchall()
+            trial_by_hw = {}
+            trial_by_dev = {}
+            try:
+                cur.execute("SELECT hardware_device_id, device_id, allow_re_trial FROM DeviceTrialHistory")
+                for th in (cur.fetchall() or []):
+                    allowed_val = bool(th.get('allow_re_trial'))
+                    if th.get('hardware_device_id'):
+                        trial_by_hw[th['hardware_device_id']] = allowed_val
+                    if th.get('device_id'):
+                        trial_by_dev[th['device_id']] = allowed_val
+            except Exception:
+                pass
+            bibles_by_reg_id = {}
+            try:
+                _ensure_bible_purchases_table(cur, conn)
+                cur.execute("""
+                    SELECT registration_code_id, translation_name
+                    FROM RegistrationBiblePurchases
+                    ORDER BY id ASC
+                """)
+                for bp in (cur.fetchall() or []):
+                    reg_id = bp.get('registration_code_id')
+                    t_name = str(bp.get('translation_name') or '').strip()
+                    if reg_id and t_name:
+                        bibles_by_reg_id.setdefault(reg_id, []).append(t_name)
+            except Exception:
+                pass
         for row in rows:
             if row.get('expiration_date'):
                 row['expiration_date'] = str(row['expiration_date'])
             row['created_at'] = _format_timestamp(row.get('created_at'))
+            hw = row.get('hardware_device_id')
+            dev = row.get('device_id')
+            row['allow_re_trial'] = bool(
+                (hw and trial_by_hw.get(hw)) or (dev and trial_by_dev.get(dev))
+            )
+            row['purchased_bibles'] = bibles_by_reg_id.get(row.get('id'), [])
         return jsonify(codes=rows)
+    finally:
+        conn.close()
+
+
+@admin_bp.route('/api/registration-codes/hash-email', methods=['POST'])
+def hash_registration_email():
+    """Admin-only helper to hash an email input with the API's HMAC secret for table search."""
+    data = request.json or {}
+    email_hash = hash_buyer_email(data.get('email'))
+    if not email_hash:
+        return jsonify(success=False, error='Please enter a valid email address.'), 400
+    return jsonify(success=True, email_hash=email_hash)
+
+
+@admin_bp.route('/api/registration-codes/retrieve-by-email', methods=['POST'])
+def retrieve_registration_code_by_email():
+    """Retrieve purchased registration code(s) matching the hashed backup email."""
+    if not _check_rate_limit('retrieve_by_email', 20):
+        return jsonify(success=False, error='Too many retrieval requests. Please wait a minute and try again.'), 429
+
+    data = request.json or {}
+    email = _normalize_email(data.get('email'))
+    if not email:
+        return jsonify(success=False, error='Please enter a valid email address.'), 400
+
+    email_hash = hash_buyer_email(email)
+    conn = get_db_connection()
+    try:
+        with conn.cursor() as cur:
+            _ensure_created_at_column(cur, conn)
+            _ensure_buyer_email_hash_column(cur, conn)
+            cur.execute("""
+                SELECT id, registration_code, registration_type, expiration_date, is_used, created_at
+                FROM RegistrationCodes
+                WHERE buyer_email_hash = %s
+                ORDER BY id DESC
+            """, (email_hash,))
+            rows = cur.fetchall() or []
+        if not rows:
+            return jsonify(success=False, error='No registration code found for that email address.'), 404
+
+        codes = []
+        for row in rows:
+            codes.append({
+                'registration_code': row['registration_code'],
+                'registration_type': row.get('registration_type') or 'permanent',
+                'is_used': bool(row.get('is_used')),
+                'expiration_date': str(row['expiration_date']) if row.get('expiration_date') else None,
+                'created_at': _format_timestamp(row.get('created_at')),
+            })
+        return jsonify(
+            success=True,
+            registration_code=codes[0]['registration_code'],
+            codes=codes,
+        )
+    except Exception as error:
+        return _registration_error(conn, error)
     finally:
         conn.close()
 
@@ -304,6 +593,7 @@ def create_registration_code():
     code = (data.get('registration_code') or '').strip()
     reg_type = data.get('registration_type', '')
     trial_days = data.get('trial_days')
+    allow_song_sync = 1 if data.get('allow_song_sync') is True else 0
 
     if not code:
         return jsonify(success=False, error='Registration code is required.'), 400
@@ -316,10 +606,11 @@ def create_registration_code():
     try:
         with conn.cursor() as cur:
             _ensure_created_at_column(cur, conn)
+            _ensure_allow_song_sync_column(cur, conn)
             cur.execute("""
-                INSERT INTO RegistrationCodes (registration_code, registration_type, trial_days)
-                VALUES (%s, %s, %s)
-            """, (code, reg_type, int(trial_days) if trial_days else None))
+                INSERT INTO RegistrationCodes (registration_code, registration_type, trial_days, allow_song_sync)
+                VALUES (%s, %s, %s, %s)
+            """, (code, reg_type, int(trial_days) if trial_days else None, allow_song_sync))
         conn.commit()
         _notify_registration_changed()
         return jsonify(success=True)
@@ -347,8 +638,6 @@ def expire_registration_code(code_id):
             return jsonify(success=False, error='Registration code not found.'), 404
         if not row['is_used']:
             return jsonify(success=False, error='Code has not been activated yet.'), 400
-        if row['registration_type'] == 'permanent':
-            return jsonify(success=False, error='Permanent codes cannot be expired.'), 400
         if row['expiration_date'] and date.today() > row['expiration_date']:
             return jsonify(success=False, error='Code is already expired.'), 400
 
@@ -390,6 +679,57 @@ def allow_registration_replacement(code_id):
         conn.close()
 
 
+@admin_bp.route('/api/registration-codes/<int:code_id>/song-sync', methods=['POST'])
+def set_registration_song_sync(code_id):
+    allowed = (request.json or {}).get('allowed')
+    if not isinstance(allowed, bool):
+        return jsonify(success=False, error='allowed must be true or false.'), 400
+    conn = get_db_connection()
+    try:
+        with conn.cursor() as cur:
+            _ensure_allow_song_sync_column(cur, conn)
+            cur.execute("SELECT id FROM RegistrationCodes WHERE id = %s FOR UPDATE", (code_id,))
+            row = cur.fetchone()
+            if not row:
+                return jsonify(success=False, error='Registration code not found.'), 404
+            cur.execute("UPDATE RegistrationCodes SET allow_song_sync = %s WHERE id = %s", (1 if allowed else 0, code_id))
+        conn.commit()
+        _notify_registration_changed()
+        return jsonify(success=True, allow_song_sync=allowed)
+    except Exception as error:
+        return _registration_error(conn, error)
+    finally:
+        conn.close()
+
+
+@admin_bp.route('/api/registration-codes/<int:code_id>/allow-trial', methods=['POST'])
+def set_registration_trial_override(code_id):
+    """Admin override allowing the machine associated with a registration code to avail another 30-day trial."""
+    allowed = (request.json or {}).get('allowed')
+    if not isinstance(allowed, bool):
+        return jsonify(success=False, error='allowed must be true or false.'), 400
+    conn = get_db_connection()
+    try:
+        with conn.cursor() as cur:
+            _ensure_trial_history_table(cur, conn)
+            cur.execute("SELECT id, device_id, hardware_device_id FROM RegistrationCodes WHERE id = %s FOR UPDATE", (code_id,))
+            row = cur.fetchone()
+            if not row:
+                return jsonify(success=False, error='Registration code not found.'), 404
+            dev_id = row.get('device_id') or None
+            hw_id = row.get('hardware_device_id') or None
+            if not dev_id and not hw_id:
+                return jsonify(success=False, error='Only a device-bound registration can override trial eligibility.'), 400
+            _upsert_trial_history(cur, dev_id, hw_id, allow_re_trial=allowed, increment_trial=False)
+        conn.commit()
+        _notify_registration_changed()
+        return jsonify(success=True, allow_re_trial=allowed)
+    except Exception as error:
+        return _registration_error(conn, error)
+    finally:
+        conn.close()
+
+
 @admin_bp.route('/api/registration-codes/<int:code_id>', methods=['DELETE'])
 def delete_registration_code(code_id):
     conn = get_db_connection()
@@ -424,15 +764,19 @@ def check_registration():
     conn = get_db_connection()
     try:
         with conn.cursor() as cur:
-            row, _, hashed_hardware = _lookup_identity(cur, device_id, hardware_id)
+            row, hashed_device, hashed_hardware = _lookup_identity(cur, device_id, hardware_id)
             allow_replacement = False
+            allow_song_sync = False
             if row and row['is_used'] and not _expired(row):
                 _bind_hardware(cur, row, hashed_hardware)
                 allow_replacement = _can_replace_code(cur, row)
+                allow_song_sync = _can_sync_songs(cur, row)
+            trial_history = _lookup_trial_history(cur, hashed_device, hashed_hardware)
+            allow_re_trial = bool(trial_history and trial_history.get('allow_re_trial'))
             conn.commit()  # persist any migration update
 
         if not row or not row['is_used']:
-            return jsonify(registered=False)
+            return jsonify(registered=False, allow_re_trial=allow_re_trial)
 
         expiration_date = str(row['expiration_date']) if row['expiration_date'] else None
         is_expired = _expired(row)
@@ -440,6 +784,8 @@ def check_registration():
         return jsonify(
             registered=True,
             allow_code_replacement=allow_replacement,
+            allow_song_sync=allow_song_sync,
+            allow_re_trial=allow_re_trial,
             registration_type=row['registration_type'],
             expiration_date=expiration_date,
             is_expired=is_expired
@@ -470,20 +816,25 @@ def redeem_registration_code():
         with conn.cursor() as cur:
             existing, hashed_device, hashed_hardware = _lookup_identity(cur, device_id, hardware_id)
             allow_replacement = False
+            is_expired_trial = False
             if existing:
                 is_expired_trial = _expired(existing)
                 if existing['is_used'] and _same_code(code, existing['registration_code']):
                     if is_expired_trial:
                         return jsonify(success=False, error='Registration code has expired.'), 403
                     _bind_hardware(cur, existing, hashed_hardware)
+                    allow_song_sync = _can_sync_songs(cur, existing)
                     conn.commit()  # Persist any legacy device-ID migration.
                     return jsonify(
                         success=True,
+                        allow_song_sync=allow_song_sync,
                         registration_type=existing['registration_type'],
                         expiration_date=str(existing['expiration_date']) if existing['expiration_date'] else None
                     )
                 allow_replacement = _can_replace_code(cur, existing)
-                if not is_expired_trial and not allow_replacement:
+                # Only active trial devices may continue to look up a permanent upgrade code.
+                if (not is_expired_trial and not allow_replacement
+                        and existing.get('registration_type') != 'trial'):
                     return jsonify(success=False, error='This device already has an active registration.'), 409
 
             cur.execute("""
@@ -497,6 +848,15 @@ def redeem_registration_code():
             return jsonify(success=False, error='Invalid registration code.'), 404
         if row['is_used']:
             return jsonify(success=False, error='Registration code has already been used.'), 409
+
+        # Always allow an active trial device to upgrade directly to an unused permanent code.
+        is_trial_to_permanent = bool(
+            existing
+            and existing.get('registration_type') == 'trial'
+            and row.get('registration_type') == 'permanent'
+        )
+        if existing and not is_expired_trial and not allow_replacement and not is_trial_to_permanent:
+            return jsonify(success=False, error='This device already has an active registration.'), 409
 
         expiration_date = None
         if row['registration_type'] == 'trial':
@@ -527,11 +887,15 @@ def redeem_registration_code():
             if cur.rowcount != 1:
                 raise HardwareBindingConflict('Registration was activated concurrently.')
             _bind_hardware(cur, row, hashed_hardware)
+            if existing and existing.get('id') != row.get('id'):
+                _transfer_bible_purchases(cur, conn, existing['id'], row['id'], code)
+            allow_song_sync = _can_sync_songs(cur, row)
         conn.commit()
 
         _notify_registration_changed()
         return jsonify(
             success=True,
+            allow_song_sync=allow_song_sync,
             registration_type=row['registration_type'],
             expiration_date=str(expiration_date) if expiration_date else None
         )
@@ -727,21 +1091,13 @@ def _get_payment_gateway_url():
     return ''
 
 
-def _verify_paid_registration_order(order_id, device_id, hardware_id, required_price_php):
-    """Server-side verification against the Google Apps Script payment gateway.
-
-    Prevents unverified free code minting and client-side basePrice tampering.
-    """
+def _post_payment_gateway(payload_dict):
+    """POST JSON payload to the Google Apps Script payment gateway with transient retry."""
     gateway_url = _get_payment_gateway_url()
     if not gateway_url:
-        return False, 'Payment gateway is not configured.', 503
+        return None, 'Payment gateway is not configured.', 503
 
-    payload = json.dumps({
-        'action': 'check_order',
-        'orderId': order_id,
-        'deviceId': device_id,
-        'hardwareId': hardware_id,
-    }).encode('utf-8')
+    payload = json.dumps(payload_dict).encode('utf-8')
     req = urllib.request.Request(
         gateway_url,
         data=payload,
@@ -760,18 +1116,46 @@ def _verify_paid_registration_order(order_id, device_id, hardware_id, required_p
         except Exception:
             ssl_ctx = ssl.create_default_context()
 
-    try:
-        with urllib.request.urlopen(req, timeout=12, context=ssl_ctx) as resp:
-            raw = resp.read().decode('utf-8', errors='replace')
-    except (urllib.error.URLError, TimeoutError, OSError) as exc:
-        return False, f'Could not reach payment gateway to verify order ({exc}).', 503
+    raw = None
+    last_exc = None
+    attempt_timeouts = (6, 10, 18)
+    for attempt, req_timeout in enumerate(attempt_timeouts):
+        try:
+            with urllib.request.urlopen(req, timeout=req_timeout, context=ssl_ctx) as resp:
+                raw = resp.read().decode('utf-8', errors='replace')
+            break
+        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            last_exc = exc
+            if attempt < len(attempt_timeouts) - 1:
+                time.sleep(0.25 * (attempt + 1))
+    if raw is None:
+        return None, f'Could not reach payment gateway to verify order ({last_exc}).', 503
 
     try:
         data = json.loads(raw)
     except ValueError:
-        return False, 'Payment gateway returned an invalid response.', 503
+        return None, 'Payment gateway returned an invalid response.', 503
 
-    if not isinstance(data, dict) or not data.get('ok'):
+    if not isinstance(data, dict):
+        return None, 'Payment gateway returned an invalid response.', 503
+    return data, None, 200
+
+
+def _verify_paid_registration_order(order_id, device_id, hardware_id, required_price_php, order_meta=None):
+    """Server-side verification against the Google Apps Script payment gateway.
+
+    Prevents unverified free code minting and client-side basePrice tampering.
+    """
+    data, err, status_code = _post_payment_gateway({
+        'action': 'check_order',
+        'orderId': order_id,
+        'deviceId': device_id,
+        'hardwareId': hardware_id,
+    })
+    if err:
+        return False, err, status_code
+
+    if not data.get('ok'):
         return False, str((data or {}).get('error') or 'Payment order could not be verified.'), 402
     if data.get('paid') is not True:
         return False, 'Payment has not been verified yet.', 402
@@ -794,7 +1178,168 @@ def _verify_paid_registration_order(order_id, device_id, hardware_id, required_p
         if paid_amount < min_required:
             return False, f'Paid amount (PHP {paid_amount:.2f}) is below the required registration fee (PHP {min_required:.0f}).', 402
 
+    if isinstance(order_meta, dict):
+        order_meta['buyer_email'] = _normalize_email(data.get('buyerEmail'))
+
     return True, None, 200
+
+
+def _verify_paid_translation_order(order_id, translation_name, device_id, hardware_id):
+    """Verify a Bible translation payment order with Google Apps Script before linking to a registration code."""
+    data, err, status_code = _post_payment_gateway({
+        'action': 'check_order',
+        'orderId': order_id,
+        'deviceId': device_id,
+        'hardwareId': hardware_id,
+    })
+    if err:
+        return False, err, status_code
+    if not data.get('ok'):
+        return False, str((data or {}).get('error') or 'Payment order could not be verified.'), 402
+    if data.get('paid') is not True:
+        return False, 'Payment has not been verified yet.', 402
+    if str(data.get('orderId') or '').strip() != order_id:
+        return False, 'Payment order mismatch.', 402
+    order_translation = str(data.get('translation') or '').strip()
+    if not order_translation or order_translation == '__APP_REGISTRATION__':
+        return False, 'Order is not a Bible translation purchase.', 402
+    if _normalize_translation_key(order_translation) != _normalize_translation_key(translation_name):
+        return False, 'Order translation does not match requested translation.', 402
+    return True, None, 200
+
+
+@admin_bp.route('/api/registration-codes/bible-purchases/list', methods=['POST'])
+def list_registration_bible_purchases():
+    """Return all purchased Bible translations linked to this device's active registration code."""
+    data = request.json or {}
+    device_id = (data.get('device_id') or '').strip()
+    hardware_id = data.get('hardware_id') or ''
+    if not isinstance(hardware_id, str) or (hardware_id and not re.fullmatch(r'[0-9a-fA-F]{64}', hardware_id)):
+        return jsonify(success=False, error='hardware_id must be a SHA-256 identity.'), 400
+    hardware_id = hardware_id.lower()
+    if not device_id and not hardware_id:
+        return jsonify(success=False, error='A device identity is required.'), 400
+
+    conn = get_db_connection()
+    try:
+        with conn.cursor() as cur:
+            _ensure_bible_purchases_table(cur, conn)
+            existing, _, _ = _lookup_identity(cur, device_id, hardware_id)
+            if not existing or not existing.get('is_used') or _expired(existing):
+                return jsonify(success=True, registration_code=None, purchases=[])
+            cur.execute("""
+                SELECT translation_key, translation_name, payment_order_id, purchased_at
+                FROM RegistrationBiblePurchases
+                WHERE registration_code_id = %s
+                ORDER BY id ASC
+            """, (existing['id'],))
+            rows = cur.fetchall() or []
+            purchases = [
+                {
+                    'translation_key': str(r.get('translation_key') or ''),
+                    'translation_name': str(r.get('translation_name') or ''),
+                    'payment_order_id': str(r.get('payment_order_id') or ''),
+                    'purchased_at': str(r.get('purchased_at') or ''),
+                }
+                for r in rows
+                if r.get('translation_key')
+            ]
+        return jsonify(
+            success=True,
+            registration_code=existing['registration_code'],
+            purchases=purchases,
+        )
+    except Exception as error:
+        return _registration_error(conn, error)
+    finally:
+        conn.close()
+
+
+@admin_bp.route('/api/registration-codes/bible-purchases/record', methods=['POST'])
+def record_registration_bible_purchase():
+    """Verify a paid Bible translation order and link it permanently to the device's registration code."""
+    if not _check_rate_limit('bible_purchase_record', 60):
+        return jsonify(success=False, error='Too many requests. Please wait a minute and try again.'), 429
+
+    data = request.json or {}
+    order_id = (data.get('order_id') or '').strip()
+    translation_name = (data.get('translation_name') or '').strip()[:200]
+    translation_key = _normalize_translation_key(translation_name)
+    device_id = (data.get('device_id') or '').strip()
+    hardware_id = data.get('hardware_id') or ''
+
+    if not order_id or len(order_id) > 64 or not re.fullmatch(r'[A-Za-z0-9_-]{4,64}', order_id):
+        return jsonify(success=False, error='Valid order_id is required.'), 400
+    if not translation_key:
+        return jsonify(success=False, error='Valid translation_name is required.'), 400
+    if not isinstance(hardware_id, str) or (hardware_id and not re.fullmatch(r'[0-9a-fA-F]{64}', hardware_id)):
+        return jsonify(success=False, error='hardware_id must be a SHA-256 identity.'), 400
+    hardware_id = hardware_id.lower()
+    if not device_id and not hardware_id:
+        return jsonify(success=False, error='A device identity is required.'), 400
+
+    # Phase 1: confirm active registration & check for idempotent existing purchase before calling external HTTP.
+    conn = get_db_connection()
+    try:
+        with conn.cursor() as cur:
+            _ensure_bible_purchases_table(cur, conn)
+            existing, _, _ = _lookup_identity(cur, device_id, hardware_id)
+            if not existing or not existing.get('is_used') or _expired(existing):
+                return jsonify(success=False, error='Active device registration is required.'), 403
+            reg_id = existing['id']
+            reg_code = existing['registration_code']
+            cur.execute("""
+                SELECT id, translation_key, translation_name, payment_order_id
+                FROM RegistrationBiblePurchases
+                WHERE registration_code_id = %s AND translation_key = %s
+            """, (reg_id, translation_key))
+            already = cur.fetchone()
+            if already:
+                return jsonify(
+                    success=True,
+                    already_recorded=True,
+                    registration_code=reg_code,
+                    translation_key=already['translation_key'],
+                    translation_name=already['translation_name'],
+                    payment_order_id=already.get('payment_order_id') or order_id,
+                )
+    except Exception as error:
+        return _registration_error(conn, error)
+    finally:
+        conn.close()
+
+    # Phase 2: server-side verification with Google Apps Script payment gateway.
+    verified, verify_err, verify_status = _verify_paid_translation_order(
+        order_id, translation_name, device_id, hardware_id
+    )
+    if not verified:
+        return jsonify(success=False, error=verify_err), verify_status
+
+    # Phase 3: persist ownership linked to the registration code in TiDB.
+    conn = get_db_connection()
+    try:
+        with conn.cursor() as cur:
+            _ensure_bible_purchases_table(cur, conn)
+            cur.execute("""
+                INSERT INTO RegistrationBiblePurchases (
+                    registration_code_id, registration_code, translation_key, translation_name, payment_order_id
+                ) VALUES (%s, %s, %s, %s, %s)
+                ON DUPLICATE KEY UPDATE
+                    registration_code = VALUES(registration_code),
+                    payment_order_id = COALESCE(payment_order_id, VALUES(payment_order_id))
+            """, (reg_id, reg_code, translation_key, translation_name, order_id))
+        conn.commit()
+        return jsonify(
+            success=True,
+            registration_code=reg_code,
+            translation_key=translation_key,
+            translation_name=translation_name,
+            payment_order_id=order_id,
+        )
+    except Exception as error:
+        return _registration_error(conn, error)
+    finally:
+        conn.close()
 
 
 @admin_bp.route('/api/registration-codes/purchase-activate', methods=['POST'])
@@ -810,6 +1355,7 @@ def purchase_activate_registration():
     order_id = (data.get('order_id') or '').strip()
     device_id = (data.get('device_id') or '').strip()
     hardware_id = data.get('hardware_id') or ''
+    req_buyer_email = _normalize_email(data.get('buyer_email'))
 
     if not order_id or len(order_id) > 64 or not re.fullmatch(r'[A-Za-z0-9_-]{4,64}', order_id):
         return jsonify(success=False, error='Valid order_id is required.'), 400
@@ -821,6 +1367,7 @@ def purchase_activate_registration():
 
     hashed_device = hash_device_id(device_id) if device_id else None
     hashed_hardware = hash_hardware_id(hardware_id) if hardware_id else None
+    req_email_hash = hash_buyer_email(req_buyer_email) if req_buyer_email else None
 
     def _reply_existing_order(by_order):
         if by_order.get('is_used'):
@@ -847,14 +1394,26 @@ def purchase_activate_registration():
         with conn.cursor() as cur:
             _ensure_payment_order_column(cur, conn)
             _ensure_created_at_column(cur, conn)
+            _ensure_buyer_email_hash_column(cur, conn)
             cur.execute("""
                 SELECT id, registration_code, registration_type, expiration_date,
-                       is_used, device_id, hardware_device_id
+                       is_used, device_id, hardware_device_id, buyer_email_hash
                 FROM RegistrationCodes
                 WHERE payment_order_id = %s
             """, (order_id,))
             by_order = cur.fetchone()
             if by_order:
+                if req_email_hash and not by_order.get('buyer_email_hash'):
+                    cur.execute(
+                        "UPDATE RegistrationCodes SET buyer_email_hash = %s WHERE id = %s AND buyer_email_hash IS NULL",
+                        (req_email_hash, by_order['id']),
+                    )
+                existing, _, _ = _lookup_identity(cur, device_id, hardware_id)
+                if existing and existing.get('is_used') and existing.get('registration_type') == 'trial' and not _expired(existing):
+                    try:
+                        cur.execute("UPDATE RegistrationCodes SET allow_code_replacement = 1 WHERE id = %s", (existing['id'],))
+                    except Exception:
+                        pass
                 conn.commit()
                 return _reply_existing_order(by_order)
             if required_price_php is None:
@@ -867,11 +1426,15 @@ def purchase_activate_registration():
         conn.close()
 
     # Phase 2: server-side verification with the GoTyme Google Apps Script gateway.
+    order_meta = {}
     verified, verify_err, verify_status = _verify_paid_registration_order(
-        order_id, device_id, hardware_id, required_price_php
+        order_id, device_id, hardware_id, required_price_php, order_meta=order_meta
     )
     if not verified:
         return jsonify(success=False, error=verify_err), verify_status
+
+    effective_email = order_meta.get('buyer_email') or req_buyer_email
+    buyer_email_hash = hash_buyer_email(effective_email) if effective_email else None
 
     # Phase 3: issue permanent unused registration code (with duplicate-order race handling).
     conn = get_db_connection()
@@ -880,7 +1443,7 @@ def purchase_activate_registration():
             def _fetch_by_order():
                 cur.execute("""
                     SELECT id, registration_code, registration_type, expiration_date,
-                           is_used, device_id, hardware_device_id
+                           is_used, device_id, hardware_device_id, buyer_email_hash
                     FROM RegistrationCodes
                     WHERE payment_order_id = %s
                 """, (order_id,))
@@ -888,6 +1451,11 @@ def purchase_activate_registration():
 
             by_order = _fetch_by_order()
             if by_order:
+                if buyer_email_hash and not by_order.get('buyer_email_hash'):
+                    cur.execute(
+                        "UPDATE RegistrationCodes SET buyer_email_hash = %s WHERE id = %s AND buyer_email_hash IS NULL",
+                        (buyer_email_hash, by_order['id']),
+                    )
                 conn.commit()
                 return _reply_existing_order(by_order)
 
@@ -906,9 +1474,9 @@ def purchase_activate_registration():
                     cur.execute("""
                         INSERT INTO RegistrationCodes (
                             registration_code, registration_type, trial_days, expiration_date,
-                            is_used, device_id, hardware_device_id, payment_order_id
-                        ) VALUES (%s, 'permanent', NULL, NULL, 0, NULL, NULL, %s)
-                    """, (candidate, order_id))
+                            is_used, device_id, hardware_device_id, payment_order_id, buyer_email_hash
+                        ) VALUES (%s, 'permanent', NULL, NULL, 0, NULL, NULL, %s, %s)
+                    """, (candidate, order_id, buyer_email_hash))
                     code = candidate
                     break
                 except Exception as dup_err:
@@ -959,13 +1527,18 @@ def start_trial_registration():
     try:
         with conn.cursor() as cur:
             _ensure_created_at_column(cur, conn)
+            _ensure_trial_history_table(cur, conn)
             existing, hashed_device, hashed_hardware = _lookup_identity(cur, device_id, hardware_id)
+            history = _lookup_trial_history(cur, hashed_device, hashed_hardware)
+            allow_re_trial = bool(history and history.get('allow_re_trial'))
+
             if existing:
                 if existing['is_used'] and not _expired(existing):
                     if existing['registration_type'] == 'permanent':
                         conn.rollback()
                         return jsonify(success=False, error='This device already has a permanent registration.'), 409
                     _bind_hardware(cur, existing, hashed_hardware)
+                    _upsert_trial_history(cur, hashed_device, hashed_hardware, increment_trial=False)
                     conn.commit()
                     return jsonify(
                         success=True,
@@ -976,11 +1549,23 @@ def start_trial_registration():
                         expiration_date=str(existing['expiration_date']) if existing.get('expiration_date') else None,
                     )
                 if existing['is_used'] and _expired(existing):
-                    conn.rollback()
-                    return jsonify(
-                        success=False,
-                        error='This device has already used its 30-day free trial. Enter a registration code or buy a permanent license.',
-                    ), 409
+                    if not allow_re_trial:
+                        conn.rollback()
+                        return jsonify(
+                            success=False,
+                            error='This machine has already used its 30-day free trial. Enter a registration code or buy a permanent license.',
+                        ), 409
+                    # Admin override granted: detach expired row so a new 30-day trial can be bound
+                    if hashed_hardware:
+                        cur.execute("UPDATE RegistrationCodes SET device_id = NULL, hardware_device_id = NULL WHERE id = %s", (existing['id'],))
+                    else:
+                        cur.execute("UPDATE RegistrationCodes SET device_id = NULL WHERE id = %s", (existing['id'],))
+            elif history and int(history.get('trial_count') or 0) > 0 and not allow_re_trial:
+                conn.rollback()
+                return jsonify(
+                    success=False,
+                    error='This machine has already used its 30-day free trial. Enter a registration code or buy a permanent license.',
+                ), 409
 
             code = None
             for _ in range(10):
@@ -1002,6 +1587,8 @@ def start_trial_registration():
             """, (code, expiration_date, hashed_device))
             row_id = cur.lastrowid
             _bind_hardware(cur, {'id': row_id, 'hardware_device_id': None}, hashed_hardware)
+            # Record trial usage for this machine and consume any one-time admin re-trial override.
+            _upsert_trial_history(cur, hashed_device, hashed_hardware, allow_re_trial=False, increment_trial=True)
         conn.commit()
         _notify_registration_changed()
         return jsonify(
@@ -1210,14 +1797,22 @@ def send_registration_backup_email():
     try:
         with conn.cursor() as cur:
             _ensure_payment_order_column(cur, conn)
+            _ensure_buyer_email_hash_column(cur, conn)
             cur.execute("""
-                SELECT id, registration_code, registration_type
+                SELECT id, registration_code, registration_type, buyer_email_hash
                 FROM RegistrationCodes
                 WHERE payment_order_id = %s
             """, (order_id,))
             row = cur.fetchone()
             if not row or not _same_code(registration_code, row.get('registration_code')):
                 return jsonify(success=False, sent=False, error='Verified paid registration order not found.'), 404
+            email_hash = hash_buyer_email(buyer_email)
+            if email_hash and not row.get('buyer_email_hash'):
+                cur.execute(
+                    "UPDATE RegistrationCodes SET buyer_email_hash = %s WHERE id = %s AND buyer_email_hash IS NULL",
+                    (email_hash, row['id']),
+                )
+                conn.commit()
             mail_cfg = _read_mail_settings(cur, conn)
         if not mail_cfg['smtp_configured']:
             return jsonify(

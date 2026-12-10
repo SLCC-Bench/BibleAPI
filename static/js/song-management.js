@@ -50,14 +50,14 @@
         }
         tbody.innerHTML = filtered.map(s => `
             <tr class="border-b hover:bg-orange-50 transition">
-                <td class="px-4 py-2 font-semibold">${esc(s.title)}</td>
-                <td class="px-4 py-2 text-gray-600">${esc(s.artist)}</td>
-                <td class="px-4 py-2 text-gray-600">${esc(s.album)}</td>
-                <td class="px-4 py-2 text-gray-600">${esc(s.genre)}</td>
-                <td class="px-4 py-2 flex gap-2">
+                <td class="px-4 py-2 font-semibold" title="${esc(s.title)}">${esc(s.title)}</td>
+                <td class="px-4 py-2 text-gray-600" title="${esc(s.artist)}">${esc(s.artist)}</td>
+                <td class="px-4 py-2 text-gray-600" title="${esc(s.album)}">${esc(s.album)}</td>
+                <td class="px-4 py-2 text-gray-600" title="${esc(s.genre)}">${esc(s.genre)}</td>
+                <td class="px-4 py-2"><div class="flex items-center gap-2">
                     <button onclick="openSongEditor(${s.id})" class="bg-orange-500 text-white px-3 py-1 rounded text-xs hover:bg-orange-600 transition font-semibold">Edit</button>
                     <button onclick="confirmDeleteSong(${s.id}, '${esc(s.title)}')" class="bg-red-100 text-red-700 px-3 py-1 rounded text-xs hover:bg-red-200 transition font-semibold">Delete</button>
-                </td>
+                </div></td>
             </tr>
         `).join('');
     }

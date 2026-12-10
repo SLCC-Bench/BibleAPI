@@ -112,6 +112,129 @@
         .ph-table tbody tr:hover {
             background-color: #FAF9F5;
         }
+        .ph-resizable-table {
+            table-layout: fixed;
+            border-collapse: separate;
+            border-spacing: 0;
+        }
+        .ph-resizable-table th,
+        .ph-resizable-table td {
+            position: relative;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+            box-sizing: border-box;
+        }
+        .ph-resizable-table td > .ph-cell-ellipsis {
+            display: block;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+            min-width: 0;
+        }
+        .ph-col-resizer {
+            position: absolute;
+            top: 0;
+            right: 0;
+            width: 8px;
+            height: 100%;
+            cursor: col-resize;
+            user-select: none;
+            touch-action: none;
+            z-index: 2;
+        }
+        .ph-col-resizer::after {
+            content: '';
+            position: absolute;
+            top: 22%;
+            bottom: 22%;
+            right: 2px;
+            width: 2px;
+            border-radius: 999px;
+            background: transparent;
+            transition: background-color 120ms ease;
+        }
+        .ph-resizable-table th:hover .ph-col-resizer::after {
+            background: var(--ph-accent);
+        }
+        .ph-col-resizer.is-resizing::after {
+            background: var(--ph-primary);
+        }
+        .ph-reg-actions-cell {
+            display: flex;
+            align-items: center;
+            justify-content: flex-end;
+            gap: 0.65rem;
+            width: 100%;
+        }
+        .ph-reg-action-replacement {
+            flex: 1 1 auto;
+            min-width: 0;
+            display: flex;
+            align-items: center;
+            justify-content: flex-end;
+        }
+        .ph-reg-action-buttons {
+            flex: 0 0 auto;
+            display: inline-flex;
+            align-items: center;
+            gap: 0.25rem;
+            padding-left: 0.6rem;
+            border-left: 1px solid #ECE9E0;
+        }
+        .ph-reg-action-slot {
+            width: 28px;
+            height: 28px;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            flex-shrink: 0;
+        }
+        .ph-sync-switch {
+            display: inline-flex;
+            align-items: center;
+            gap: 0.45rem;
+            cursor: pointer;
+            background: transparent;
+            border: 0;
+            padding: 0;
+            font-size: 0.75rem;
+            font-weight: 600;
+            color: #6B685E;
+        }
+        .ph-sync-switch:disabled {
+            opacity: 0.55;
+            cursor: wait;
+        }
+        .ph-sync-switch-track {
+            width: 34px;
+            height: 18px;
+            border-radius: 999px;
+            background: #D6D3C9;
+            position: relative;
+            transition: background-color 150ms ease;
+            flex-shrink: 0;
+        }
+        .ph-sync-switch-thumb {
+            position: absolute;
+            top: 2px;
+            left: 2px;
+            width: 14px;
+            height: 14px;
+            border-radius: 999px;
+            background: #FFFFFF;
+            box-shadow: 0 1px 2px rgba(0, 0, 0, 0.22);
+            transition: transform 150ms ease;
+        }
+        .ph-sync-switch[aria-checked="true"] {
+            color: var(--ph-primary);
+        }
+        .ph-sync-switch[aria-checked="true"] .ph-sync-switch-track {
+            background: var(--ph-primary);
+        }
+        .ph-sync-switch[aria-checked="true"] .ph-sync-switch-thumb {
+            transform: translateX(16px);
+        }
         .ph-modal-backdrop {
             background: rgba(24, 23, 20, 0.45);
             backdrop-filter: blur(2px);
@@ -148,11 +271,11 @@
 
         <nav class="p-3 flex lg:flex-col gap-1 overflow-x-auto lg:overflow-y-auto flex-1" aria-label="Admin sections">
             <div class="hidden lg:block px-3 pt-1 pb-1.5 text-[10px] font-bold uppercase tracking-wider text-[#928E82]">Management</div>
-            <button id="tabUser" class="ph-nav-btn is-active" type="button">
+            <button id="tabUser" class="ph-nav-btn" type="button" style="display:none;" hidden>
                 <svg fill="none" stroke="currentColor" stroke-width="1.9" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z"/></svg>
                 <span>Users</span>
             </button>
-            <button id="tabBible" class="ph-nav-btn" type="button">
+            <button id="tabBible" class="ph-nav-btn is-active" type="button">
                 <svg fill="none" stroke="currentColor" stroke-width="1.9" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M12 6.253v13m0-13C10.832 5.477 9.246 5 7.5 5S4.168 5.477 3 6.253v13C4.168 18.477 5.754 18 7.5 18s3.332.477 4.5 1.253m0-13C13.168 5.477 14.754 5 16.5 5c1.747 0 3.332.477 4.5 1.253v13C19.832 18.477 18.247 18 16.5 18c-1.746 0-3.332.477-4.5 1.253"/></svg>
                 <span>Bibles</span>
             </button>
@@ -182,8 +305,8 @@
     <!-- Main Workspace -->
     <main class="flex-1 flex flex-col min-w-0 overflow-hidden p-4 lg:p-6">
 
-        <!-- User Management Section -->
-        <section id="userSection" class="w-full max-w-6xl mx-auto flex-1 min-h-0 flex flex-col gap-4">
+        <!-- User Management Section (hidden) -->
+        <section id="userSection" class="w-full max-w-6xl mx-auto flex-1 min-h-0 flex flex-col gap-4" style="display:none;" hidden>
             <div class="flex items-center justify-between gap-4 shrink-0">
                 <div>
                     <h1 class="text-xl font-bold tracking-tight text-[#1F1E1A]">User Management</h1>
@@ -236,7 +359,7 @@
         </section>
 
         <!-- Bible Management Section -->
-        <section id="bibleSection" class="w-full max-w-6xl mx-auto flex-1 min-h-0 flex flex-col gap-4" style="display:none;">
+        <section id="bibleSection" class="w-full max-w-6xl mx-auto flex-1 min-h-0 flex flex-col gap-4">
             <div class="flex flex-wrap items-center justify-between gap-3 shrink-0">
                 <div>
                     <h1 class="text-xl font-bold tracking-tight text-[#1F1E1A]">Bible Management</h1>
@@ -261,13 +384,13 @@
 
             <div class="flex-1 min-h-0 bg-white rounded-xl border border-[#E5E3DC] shadow-sm overflow-hidden flex flex-col">
                 <div class="overflow-x-auto overflow-y-auto flex-1 min-h-0">
-                    <table class="ph-table min-w-full text-sm text-left">
+                    <table id="biblesTable" class="ph-table ph-resizable-table text-sm text-left">
                         <thead class="sticky top-0 z-10">
                             <tr>
-                                <th class="px-4 py-3 cursor-pointer select-none hover:text-[#1F1E1A]" id="sortBibleName">Bible Name ↕</th>
-                                <th class="px-4 py-3 cursor-pointer select-none hover:text-[#1F1E1A]" id="sortBibleAbbr">Abbreviation ↕</th>
-                                <th class="px-4 py-3 cursor-pointer select-none hover:text-[#1F1E1A]" id="sortBibleYear">Year ↕</th>
-                                <th class="px-4 py-3">Actions</th>
+                                <th class="px-4 py-3 cursor-pointer select-none hover:text-[#1F1E1A]" id="sortBibleName" data-default-width="440">Bible Name ↕</th>
+                                <th class="px-4 py-3 cursor-pointer select-none hover:text-[#1F1E1A]" id="sortBibleAbbr" data-default-width="180">Abbreviation ↕</th>
+                                <th class="px-4 py-3 cursor-pointer select-none hover:text-[#1F1E1A]" id="sortBibleYear" data-default-width="140">Year ↕</th>
+                                <th class="px-4 py-3" data-default-width="220">Actions</th>
                             </tr>
                         </thead>
                         <tbody id="biblesTbody"></tbody>
@@ -309,12 +432,12 @@
 
             <div class="flex-1 min-h-0 bg-white rounded-xl border border-[#E5E3DC] shadow-sm overflow-hidden flex flex-col">
                 <div class="overflow-x-auto overflow-y-auto flex-1 min-h-0">
-                    <table class="ph-table min-w-full text-sm text-left">
+                    <table id="languagesTable" class="ph-table ph-resizable-table text-sm text-left">
                         <thead class="sticky top-0 z-10">
                             <tr>
-                                <th class="px-4 py-3">Code</th>
-                                <th class="px-4 py-3">Language Name</th>
-                                <th class="px-4 py-3">Actions</th>
+                                <th class="px-4 py-3" data-default-width="180">Code</th>
+                                <th class="px-4 py-3" data-default-width="520">Language Name</th>
+                                <th class="px-4 py-3" data-default-width="200">Actions</th>
                             </tr>
                         </thead>
                         <tbody id="languagesTbody"></tbody>
@@ -343,14 +466,14 @@
 
             <div class="flex-1 min-h-0 bg-white rounded-xl border border-[#E5E3DC] shadow-sm overflow-hidden flex flex-col">
                 <div class="overflow-x-auto overflow-y-auto flex-1 min-h-0">
-                    <table class="ph-table min-w-full text-sm text-left">
+                    <table id="songsTable" class="ph-table ph-resizable-table text-sm text-left">
                         <thead class="sticky top-0 z-10">
                             <tr>
-                                <th class="px-4 py-3">Title</th>
-                                <th class="px-4 py-3">Artist</th>
-                                <th class="px-4 py-3">Album</th>
-                                <th class="px-4 py-3">Genre</th>
-                                <th class="px-4 py-3">Actions</th>
+                                <th class="px-4 py-3" data-default-width="300">Title</th>
+                                <th class="px-4 py-3" data-default-width="220">Artist</th>
+                                <th class="px-4 py-3" data-default-width="200">Album</th>
+                                <th class="px-4 py-3" data-default-width="150">Genre</th>
+                                <th class="px-4 py-3" data-default-width="160">Actions</th>
                             </tr>
                         </thead>
                         <tbody id="songsTbody"></tbody>
@@ -364,7 +487,7 @@
             <div class="flex flex-wrap items-center justify-between gap-3 shrink-0">
                 <div>
                     <h1 class="text-xl font-bold tracking-tight text-[#1F1E1A]">Registration Codes &amp; Pricing</h1>
-                    <p class="text-xs text-[#6B685E] mt-0.5">Configure live GoTyme checkout prices and manage device licenses.</p>
+                    <p class="text-xs text-[#6B685E] mt-0.5">Configure live QR Payment checkout prices and manage device licenses.</p>
                 </div>
                 <button id="createRegCodeBtn" class="ph-btn-primary inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-sm font-semibold shadow-sm" type="button">
                     <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M12 4v16m8-8H4"/></svg>
@@ -429,24 +552,28 @@
             <!-- Search Bar -->
             <div class="relative shrink-0">
                 <svg class="w-4 h-4 text-[#8E8A7E] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"/></svg>
-                <input type="text" id="regCodeSearch" placeholder="Search registration codes, type, created date, or expiration date…" class="ph-input w-full rounded-xl pl-10 pr-4 py-2.5 text-sm shadow-sm" />
+                <input type="text" id="regCodeSearch" placeholder="Search registration codes, buyer email, purchased bibles, type, or dates…" class="ph-input w-full rounded-xl pl-10 pr-4 py-2.5 text-sm shadow-sm" />
             </div>
 
             <!-- Data Table -->
             <div class="flex-1 min-h-0 bg-white rounded-xl border border-[#E5E3DC] shadow-sm overflow-hidden flex flex-col">
                 <div class="overflow-x-auto overflow-y-auto flex-1 min-h-0">
-                    <table class="ph-table min-w-full text-sm text-left">
+                    <table id="regCodesTable" class="ph-table ph-resizable-table text-sm text-left">
                         <thead class="sticky top-0 z-10">
                             <tr>
-                                <th class="px-4 py-3 w-16">ID</th>
-                                <th class="px-4 py-3 max-w-[230px]">Registration Code</th>
-                                <th class="px-4 py-3">Type</th>
-                                <th class="px-4 py-3">Duration</th>
-                                <th class="px-4 py-3">Date Created</th>
-                                <th class="px-4 py-3">Expiration Date</th>
-                                <th class="px-4 py-3 max-w-[180px]">Device ID</th>
-                                <th class="px-4 py-3">Status</th>
-                                <th class="px-4 py-3 text-right">Actions</th>
+                                <th class="px-4 py-3" style="width:84px;" data-default-width="84">ID</th>
+                                <th class="px-4 py-3" style="width:230px;" data-default-width="230">Registration Code</th>
+                                <th class="px-4 py-3" style="width:96px;" data-default-width="96">Type</th>
+                                <th class="px-4 py-3" style="width:96px;" data-default-width="96">Duration</th>
+                                <th class="px-4 py-3" style="width:165px;" data-default-width="165">Date Created</th>
+                                <th class="px-4 py-3" style="width:135px;" data-default-width="135">Expiration Date</th>
+                                <th class="px-4 py-3" style="width:155px;" data-default-width="155">Device ID</th>
+                                <th class="px-4 py-3" style="width:155px;" data-default-width="155">Email Hash</th>
+                                <th class="px-4 py-3" style="width:180px;" data-default-width="180">Purchased Bibles</th>
+                                <th class="px-4 py-3" style="width:96px;" data-default-width="96">Status</th>
+                                <th class="px-4 py-3" style="width:118px;" data-default-width="118">Sync Songs</th>
+                                <th class="px-4 py-3" style="width:118px;" data-default-width="118">Re-Trial</th>
+                                <th class="px-4 py-3 text-right" style="width:235px;" data-default-width="235">Actions</th>
                             </tr>
                         </thead>
                         <tbody id="regCodesTbody"></tbody>
@@ -701,6 +828,10 @@
                     <svg class="w-4 h-4 shrink-0" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
                     <span>This code grants a permanent license and will never expire.</span>
                 </div>
+                <label for="newRegAllowSongSync" class="inline-flex items-center gap-2 text-xs font-semibold text-[#36342C] cursor-pointer select-none">
+                    <input type="checkbox" id="newRegAllowSongSync" class="w-4 h-4 rounded border-[#CFCBC0] accent-[#504B38]">
+                    <span>Allow Sync Songs (Pull / Push Songs)</span>
+                </label>
                 <div class="flex gap-2.5 pt-2">
                     <button type="button" id="cancelCreateRegCode" class="flex-1 ph-btn-secondary px-4 py-2 rounded-lg font-semibold text-sm">Cancel</button>
                     <button type="submit" class="flex-1 ph-btn-primary px-4 py-2 rounded-lg font-semibold text-sm shadow-sm">Create Code</button>
@@ -718,6 +849,28 @@
             <div class="flex gap-2 justify-end">
                 <button id="cancelExpireRegCode" class="ph-btn-secondary px-4 py-1.5 rounded-lg font-semibold text-sm">Cancel</button>
                 <button id="confirmExpireRegCode" class="bg-amber-600 text-white px-4 py-1.5 rounded-lg hover:bg-amber-700 transition font-semibold text-sm">Expire</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Purchased Bibles Viewer Modal -->
+    <div id="purchasedBiblesModal" class="fixed inset-0 ph-modal-backdrop flex items-center justify-center z-50 p-4" style="display:none;" role="dialog" aria-modal="true" aria-labelledby="purchasedBiblesTitle">
+        <div class="bg-white rounded-2xl border border-[#E5E3DC] shadow-2xl max-w-md w-full flex flex-col max-h-[80vh]">
+            <div class="flex items-start justify-between gap-3 px-6 pt-5 pb-4 border-b border-[#E5E3DC]">
+                <div class="min-w-0">
+                    <h3 id="purchasedBiblesTitle" class="text-base font-bold text-[#36342C]">Purchased Bible Translations</h3>
+                    <p class="mt-1 flex flex-wrap items-center gap-2 text-xs text-[#8A8776]">
+                        <span id="purchasedBiblesCode" class="font-mono px-2 py-0.5 rounded-md bg-[#FAF9F6] border border-[#E5E3DC] text-[#36342C] break-all"></span>
+                        <span id="purchasedBiblesCount" class="font-semibold text-[#504B38]"></span>
+                    </p>
+                </div>
+                <button id="closePurchasedBibles" type="button" aria-label="Close" class="shrink-0 p-1 rounded-md text-[#8A8776] hover:text-[#36342C] hover:bg-[#F1EFE8] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#504B38]">
+                    <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12"/></svg>
+                </button>
+            </div>
+            <ul id="purchasedBiblesList" class="px-6 py-4 space-y-2 overflow-y-auto"></ul>
+            <div class="flex justify-end px-6 py-4 border-t border-[#E5E3DC]">
+                <button id="donePurchasedBibles" type="button" class="ph-btn-secondary px-4 py-1.5 rounded-lg font-semibold text-sm">Close</button>
             </div>
         </div>
     </div>

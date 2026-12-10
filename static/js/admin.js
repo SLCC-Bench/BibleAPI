@@ -175,8 +175,8 @@ document.addEventListener('DOMContentLoaded', async function() {
         };
     }
 
-    // Default to User tab
-    setActiveTab('user');
+    // Default to Bible tab (Users section is hidden)
+    setActiveTab('bible');
     // Toast function
     function showToast(message, type = 'info', duration = 3000) {
         const toast = document.createElement('div');
@@ -521,12 +521,12 @@ document.addEventListener('DOMContentLoaded', async function() {
             const tr = document.createElement('tr');
             tr.className = 'hover:bg-purple-50 transition';
             tr.innerHTML = `
-                <td class="px-4 py-2 font-mono text-purple-800">${l.code}</td>
-                <td class="px-4 py-2">${l.name}</td>
-                <td class="px-4 py-2 flex gap-3">
+                <td class="px-4 py-2 font-mono text-purple-800" title="${l.code.replace(/"/g, '&quot;')}">${l.code}</td>
+                <td class="px-4 py-2" title="${l.name.replace(/"/g, '&quot;')}">${l.name}</td>
+                <td class="px-4 py-2"><div class="flex items-center gap-3">
                     <button class="text-purple-700 hover:underline text-sm" onclick="showEditLanguage('${l.code.replace(/'/g, "\\'")}', '${l.name.replace(/'/g, "\\'")}')">Edit</button>
                     <button class="text-red-700 hover:underline text-sm" onclick="showDeleteLanguage('${l.code.replace(/'/g, "\\'")}', '${l.name.replace(/'/g, "\\'")}')">Delete</button>
-                </td>
+                </div></td>
             `;
             tbody.appendChild(tr);
         });
@@ -668,14 +668,14 @@ document.addEventListener('DOMContentLoaded', async function() {
                 const tr = document.createElement('tr');
                 tr.className = 'hover:bg-green-50 transition';
                 tr.innerHTML = `
-                    <td class="px-4 py-2">${bible.name}</td>
-                    <td class="px-4 py-2">${bible.abbreviation || ''}</td>
-                    <td class="px-4 py-2">${bible.year || ''}</td>
-                    <td class="px-4 py-2 flex gap-3">
+                    <td class="px-4 py-2" title="${bible.name.replace(/"/g, '&quot;')}">${bible.name}</td>
+                    <td class="px-4 py-2" title="${(bible.abbreviation || '').replace(/"/g, '&quot;')}">${bible.abbreviation || ''}</td>
+                    <td class="px-4 py-2" title="${(bible.year || '').replace(/"/g, '&quot;')}">${bible.year || ''}</td>
+                    <td class="px-4 py-2"><div class="flex items-center gap-3">
                         <button class="text-blue-700 hover:underline text-sm" onclick="openBibleViewer('${bible.name.replace(/'/g, "\\'")}')">View</button>
                         <button class="text-green-700 hover:underline text-sm" onclick="showRenameBible('${bible.name.replace(/'/g, "\\'")}')">Edit</button>
                         <button class="text-red-700 hover:underline text-sm" onclick="showDeleteBible('${bible.name.replace(/'/g, "\\'")}')">Delete</button>
-                    </td>
+                    </div></td>
                 `;
                 tbody.appendChild(tr);
             });
@@ -793,7 +793,6 @@ document.addEventListener('DOMContentLoaded', async function() {
             hideLoading();
         });
     };
-    fetchUsers();
     // Load languages first so Bible table grouping resolves codes correctly
     fetch('/api/languages')
         .then(res => res.json())
@@ -846,6 +845,11 @@ document.getElementById('closeBibleViewer').onclick = function() {
 
     // Registration Codes
     let regCodeList = [];
+    let regEmailSearchQuery = '';
+    let regEmailSearchHash = '';
+    let regEmailSearchTimer = null;
+    let regEmailSearchSeq = 0;
+    const EMAIL_SEARCH_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 
     function fetchRegCodes() {
         showLoading();
@@ -857,6 +861,30 @@ document.getElementById('closeBibleViewer').onclick = function() {
             })
             .catch(() => showToast('Failed to load registration codes.', 'error'))
             .finally(() => hideLoading());
+    }
+
+    async function hashEmailForSearch(email) {
+        const clean = String(email || '').trim().toLowerCase();
+        const mySeq = ++regEmailSearchSeq;
+        if (!EMAIL_SEARCH_RE.test(clean)) {
+            regEmailSearchQuery = '';
+            regEmailSearchHash = '';
+            return;
+        }
+        try {
+            const res = await fetch('/api/registration-codes/hash-email', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ email: clean }),
+            });
+            const data = await res.json().catch(() => null);
+            if (mySeq !== regEmailSearchSeq) return;
+            if (res.ok && data?.success && data.email_hash) {
+                regEmailSearchQuery = clean;
+                regEmailSearchHash = String(data.email_hash).toLowerCase();
+                renderRegCodesTable();
+            }
+        } catch {}
     }
 
     function trialDaysLabel(days) {
@@ -883,16 +911,27 @@ document.getElementById('closeBibleViewer').onclick = function() {
 
     function renderRegCodesTable() {
         const search = document.getElementById('regCodeSearch').value.trim().toLowerCase();
-        const filtered = regCodeList.filter(c =>
-            c.registration_code.toLowerCase().includes(search) ||
-            c.registration_type.toLowerCase().includes(search) ||
-            (c.created_at || '').toLowerCase().includes(search) ||
-            (c.expiration_date || '').toLowerCase().includes(search)
-        );
+        const matchedHash = (search && search === regEmailSearchQuery) ? regEmailSearchHash : '';
+        const filtered = regCodeList.filter(c => {
+            if (!search) return true;
+            const emailHash = (c.buyer_email_hash || '').toLowerCase();
+            const purchasedBibles = Array.isArray(c.purchased_bibles)
+                ? c.purchased_bibles.join(', ').toLowerCase()
+                : '';
+            return (
+                c.registration_code.toLowerCase().includes(search) ||
+                c.registration_type.toLowerCase().includes(search) ||
+                (c.created_at || '').toLowerCase().includes(search) ||
+                (c.expiration_date || '').toLowerCase().includes(search) ||
+                (purchasedBibles && purchasedBibles.includes(search)) ||
+                (emailHash && emailHash.includes(search)) ||
+                (matchedHash && emailHash === matchedHash)
+            );
+        });
         const tbody = document.getElementById('regCodesTbody');
         tbody.innerHTML = '';
         if (!filtered.length) {
-            tbody.innerHTML = '<tr><td colspan="9" class="px-4 py-6 text-center text-gray-400">No registration codes found.</td></tr>';
+            tbody.innerHTML = '<tr><td colspan="13" class="px-4 py-6 text-center text-gray-400">No registration codes found.</td></tr>';
             return;
         }
         filtered.forEach(c => {
@@ -907,14 +946,14 @@ document.getElementById('closeBibleViewer').onclick = function() {
 
             // Registration Code — keep copy available before and after activation
             const tdCode = document.createElement('td');
-            tdCode.className = 'px-4 py-2 max-w-[220px]';
+            tdCode.className = 'px-4 py-2';
 
             // Truncate + copy icon revealed on hover or keyboard focus
             const wrapper = document.createElement('div');
-            wrapper.className = 'flex items-center gap-2';
+            wrapper.className = 'flex items-center gap-2 min-w-0 overflow-hidden';
 
             const span = document.createElement('span');
-            span.className = 'font-mono text-sm truncate';
+            span.className = 'font-mono text-sm truncate min-w-0 flex-1';
             span.title = c.registration_code;
             span.textContent = c.registration_code;
 
@@ -980,7 +1019,7 @@ document.getElementById('closeBibleViewer').onclick = function() {
 
             // Device ID
             const tdDevice = document.createElement('td');
-            tdDevice.className = 'px-4 py-2 max-w-[180px]';
+            tdDevice.className = 'px-4 py-2';
             if (c.device_id) {
                 const span = document.createElement('span');
                 span.className = 'font-mono text-xs text-gray-500 block truncate';
@@ -992,13 +1031,54 @@ document.getElementById('closeBibleViewer').onclick = function() {
             }
             tr.appendChild(tdDevice);
 
+            // Email Hash
+            const tdEmailHash = document.createElement('td');
+            tdEmailHash.className = 'px-4 py-2';
+            if (c.buyer_email_hash) {
+                const span = document.createElement('span');
+                span.className = 'font-mono text-xs text-gray-500 block truncate';
+                span.title = c.buyer_email_hash;
+                span.textContent = c.buyer_email_hash;
+                tdEmailHash.appendChild(span);
+            } else {
+                tdEmailHash.innerHTML = '<span class="text-gray-300">—</span>';
+            }
+            tr.appendChild(tdEmailHash);
+
+            // Purchased Bibles
+            const tdBibles = document.createElement('td');
+            tdBibles.className = 'px-4 py-2';
+            const bibles = Array.isArray(c.purchased_bibles) ? c.purchased_bibles.filter(Boolean) : [];
+            if (bibles.length) {
+                const wrap = document.createElement('div');
+                wrap.className = 'flex items-center gap-1.5 min-w-0';
+                const viewBtn = document.createElement('button');
+                viewBtn.type = 'button';
+                viewBtn.className = 'shrink-0 p-1 rounded-md text-[#6B6858] hover:text-[#36342C] hover:bg-[#F1EFE8] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#504B38] transition';
+                viewBtn.title = 'View purchased Bibles';
+                viewBtn.setAttribute('aria-label', `View ${bibles.length} purchased Bible translation${bibles.length > 1 ? 's' : ''}`);
+                viewBtn.innerHTML = `<svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M2.04 12.32a1 1 0 010-.64C3.42 7.51 7.36 4.5 12 4.5c4.64 0 8.57 3.01 9.96 7.18a1 1 0 010 .64C20.58 16.49 16.64 19.5 12 19.5c-4.64 0-8.57-3.01-9.96-7.18z"/><path stroke-linecap="round" stroke-linejoin="round" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"/></svg>`;
+                viewBtn.onclick = () => showPurchasedBibles(c.registration_code, bibles);
+                const span = document.createElement('span');
+                span.className = 'text-xs font-medium text-[#36342C] block truncate min-w-0';
+                span.title = bibles.join('\n');
+                span.textContent = bibles.join(', ');
+                wrap.append(viewBtn, span);
+                tdBibles.appendChild(wrap);
+            } else {
+                tdBibles.innerHTML = '<span class="text-gray-300">—</span>';
+            }
+            tr.appendChild(tdBibles);
+
             // Status
             const tdStatus = document.createElement('td');
             tdStatus.className = 'px-4 py-2';
+            const isExpiredDate = Boolean(c.expiration_date)
+                && new Date(c.expiration_date) < new Date(new Date().toDateString());
             let statusBadge;
             if (!c.is_used) {
                 statusBadge = '<span class="bg-green-100 text-green-700 text-xs font-semibold px-2 py-0.5 rounded">Available</span>';
-            } else if (c.registration_type === 'trial' && c.expiration_date && new Date(c.expiration_date) < new Date(new Date().toDateString())) {
+            } else if (isExpiredDate) {
                 statusBadge = '<span class="bg-orange-100 text-orange-700 text-xs font-semibold px-2 py-0.5 rounded">Expired</span>';
             } else {
                 statusBadge = '<span class="bg-red-100 text-red-700 text-xs font-semibold px-2 py-0.5 rounded">Used</span>';
@@ -1006,9 +1086,107 @@ document.getElementById('closeBibleViewer').onclick = function() {
             tdStatus.innerHTML = statusBadge;
             tr.appendChild(tdStatus);
 
-            // Actions
+            // Sync Songs permission toggle (default: not allowed)
+            const tdSongSync = document.createElement('td');
+            tdSongSync.className = 'px-4 py-2';
+            const syncSwitch = document.createElement('button');
+            syncSwitch.type = 'button';
+            syncSwitch.className = 'ph-sync-switch';
+            syncSwitch.setAttribute('role', 'switch');
+            const initialSyncAllowed = Boolean(c.allow_song_sync);
+            syncSwitch.setAttribute('aria-checked', String(initialSyncAllowed));
+            syncSwitch.setAttribute('aria-label', `Allow Sync Songs for ${c.registration_code}`);
+            syncSwitch.title = initialSyncAllowed ? 'Sync Songs allowed — click to disallow' : 'Sync Songs not allowed — click to allow';
+            syncSwitch.innerHTML = `
+                <span class="ph-sync-switch-track" aria-hidden="true"><span class="ph-sync-switch-thumb"></span></span>
+                <span class="ph-sync-switch-label">${initialSyncAllowed ? 'Allowed' : 'Off'}</span>
+            `;
+            syncSwitch.onclick = async () => {
+                const nextAllowed = syncSwitch.getAttribute('aria-checked') !== 'true';
+                syncSwitch.disabled = true;
+                try {
+                    const response = await fetch(`/api/registration-codes/${c.id}/song-sync`, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ allowed: nextAllowed })
+                    });
+                    const result = await response.json();
+                    if (!response.ok || !result.success) throw new Error(result.error || 'Failed to update Sync Songs permission.');
+                    const enabled = Boolean(result.allow_song_sync);
+                    c.allow_song_sync = enabled ? 1 : 0;
+                    syncSwitch.setAttribute('aria-checked', String(enabled));
+                    syncSwitch.title = enabled ? 'Sync Songs allowed — click to disallow' : 'Sync Songs not allowed — click to allow';
+                    const lbl = syncSwitch.querySelector('.ph-sync-switch-label');
+                    if (lbl) lbl.textContent = enabled ? 'Allowed' : 'Off';
+                    showToast(enabled ? 'Sync Songs allowed for this registration.' : 'Sync Songs disallowed for this registration.', 'success');
+                } catch (error) {
+                    showToast(error.message || 'Request failed.', 'error');
+                } finally {
+                    syncSwitch.disabled = false;
+                }
+            };
+            tdSongSync.appendChild(syncSwitch);
+            tr.appendChild(tdSongSync);
+
+            // Re-Trial override toggle (default: off — allows same machine to avail another 30-day trial)
+            const tdReTrial = document.createElement('td');
+            tdReTrial.className = 'px-4 py-2';
+            if (c.device_id || c.hardware_device_id) {
+                const trialSwitch = document.createElement('button');
+                trialSwitch.type = 'button';
+                trialSwitch.className = 'ph-sync-switch';
+                trialSwitch.setAttribute('role', 'switch');
+                const initialTrialAllowed = Boolean(c.allow_re_trial);
+                trialSwitch.setAttribute('aria-checked', String(initialTrialAllowed));
+                trialSwitch.setAttribute('aria-label', `Allow another 30-day trial for ${c.registration_code}`);
+                trialSwitch.title = initialTrialAllowed
+                    ? 'Override active — same machine may avail another 30-day trial'
+                    : 'Default — machine can only avail 30-day trial once; click to override';
+                trialSwitch.innerHTML = `
+                    <span class="ph-sync-switch-track" aria-hidden="true"><span class="ph-sync-switch-thumb"></span></span>
+                    <span class="ph-sync-switch-label">${initialTrialAllowed ? 'Allowed' : 'Off'}</span>
+                `;
+                trialSwitch.onclick = async () => {
+                    const nextAllowed = trialSwitch.getAttribute('aria-checked') !== 'true';
+                    trialSwitch.disabled = true;
+                    try {
+                        const response = await fetch(`/api/registration-codes/${c.id}/allow-trial`, {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({ allowed: nextAllowed })
+                        });
+                        const result = await response.json();
+                        if (!response.ok || !result.success) throw new Error(result.error || 'Failed to update trial override.');
+                        const enabled = Boolean(result.allow_re_trial);
+                        c.allow_re_trial = enabled;
+                        trialSwitch.setAttribute('aria-checked', String(enabled));
+                        trialSwitch.title = enabled
+                            ? 'Override active — same machine may avail another 30-day trial'
+                            : 'Default — machine can only avail 30-day trial once; click to override';
+                        const lbl = trialSwitch.querySelector('.ph-sync-switch-label');
+                        if (lbl) lbl.textContent = enabled ? 'Allowed' : 'Off';
+                        showToast(enabled ? 'Trial override enabled — this machine may avail another 30-day trial.' : 'Trial override disabled.', 'success');
+                    } catch (error) {
+                        showToast(error.message || 'Request failed.', 'error');
+                    } finally {
+                        trialSwitch.disabled = false;
+                    }
+                };
+                tdReTrial.appendChild(trialSwitch);
+            } else {
+                tdReTrial.innerHTML = '<span class="text-gray-300">—</span>';
+            }
+            tr.appendChild(tdReTrial);
+
+            // Actions — separate div for code-replacement toggle and separate div for icon buttons
             const tdActions = document.createElement('td');
-            tdActions.className = 'px-4 py-2 flex items-center justify-end gap-2';
+            tdActions.className = 'px-4 py-2';
+
+            const actionsWrap = document.createElement('div');
+            actionsWrap.className = 'ph-reg-actions-cell';
+
+            const replacementDiv = document.createElement('div');
+            replacementDiv.className = 'ph-reg-action-replacement';
 
             if (c.is_used && (c.device_id || c.hardware_device_id)) {
                 const replacementBtn = document.createElement('button');
@@ -1034,37 +1212,172 @@ document.getElementById('closeBibleViewer').onclick = function() {
                         replacementBtn.disabled = false;
                     }
                 };
-                tdActions.appendChild(replacementBtn);
+                replacementDiv.appendChild(replacementBtn);
             }
 
-            // Expire button — only for active trial codes that are not yet expired
-            const isActiveTrial = c.is_used &&
-                c.registration_type === 'trial' &&
-                (!c.expiration_date || new Date(c.expiration_date) >= new Date(new Date().toDateString()));
-            if (isActiveTrial) {
+            const buttonsDiv = document.createElement('div');
+            buttonsDiv.className = 'ph-reg-action-buttons';
+
+            // Expire button slot — available to super admin for any active (trial or permanent) used code
+            const expireSlot = document.createElement('span');
+            expireSlot.className = 'ph-reg-action-slot';
+            const isActiveCode = c.is_used && !isExpiredDate;
+            if (isActiveCode) {
                 const expireBtn = document.createElement('button');
                 expireBtn.type = 'button';
-                expireBtn.className = 'text-orange-400 hover:text-orange-600 transition';
-                expireBtn.title = 'Manually expire';
+                expireBtn.className = 'w-7 h-7 inline-flex items-center justify-center rounded-md text-orange-500 hover:text-orange-700 hover:bg-orange-50 transition';
+                expireBtn.title = 'Manually expire code';
+                expireBtn.setAttribute('aria-label', 'Manually expire code');
                 expireBtn.innerHTML = `<svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>`;
                 expireBtn.onclick = () => showExpireRegCode(c.id, c.registration_code);
-                tdActions.appendChild(expireBtn);
+                expireSlot.appendChild(expireBtn);
             }
+            buttonsDiv.appendChild(expireSlot);
 
+            const deleteSlot = document.createElement('span');
+            deleteSlot.className = 'ph-reg-action-slot';
             const deleteBtn = document.createElement('button');
             deleteBtn.type = 'button';
-            deleteBtn.className = 'text-red-500 hover:text-red-700 transition';
+            deleteBtn.className = 'w-7 h-7 inline-flex items-center justify-center rounded-md text-red-500 hover:text-red-700 hover:bg-red-50 transition';
             deleteBtn.title = 'Delete code';
+            deleteBtn.setAttribute('aria-label', 'Delete code');
             deleteBtn.innerHTML = `<svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"/></svg>`;
             deleteBtn.onclick = () => showDeleteRegCode(c.id, c.registration_code);
-            tdActions.appendChild(deleteBtn);
+            deleteSlot.appendChild(deleteBtn);
+            buttonsDiv.appendChild(deleteSlot);
+
+            actionsWrap.appendChild(replacementDiv);
+            actionsWrap.appendChild(buttonsDiv);
+            tdActions.appendChild(actionsWrap);
             tr.appendChild(tdActions);
 
             tbody.appendChild(tr);
         });
     }
 
-    document.getElementById('regCodeSearch').addEventListener('input', renderRegCodesTable);
+    function initResizableTable(table) {
+        if (!table || table.dataset.resizableInit === '1') return;
+        table.dataset.resizableInit = '1';
+        const headers = Array.from(table.querySelectorAll('thead th'));
+        if (!headers.length) return;
+        const storageKey = `praisehub_admin_col_widths_v2_${table.id || 'table'}`;
+        let saved = [];
+        try {
+            const raw = JSON.parse(localStorage.getItem(storageKey) || '[]');
+            if (Array.isArray(raw) && raw.length === headers.length) saved = raw;
+        } catch {}
+
+        let colgroup = table.querySelector('colgroup');
+        if (!colgroup) {
+            colgroup = document.createElement('colgroup');
+            table.insertBefore(colgroup, table.firstChild);
+        }
+        colgroup.innerHTML = '';
+
+        const widths = headers.map((th, idx) => {
+            const savedW = Number(saved[idx]);
+            const defW = Number(th.dataset.defaultWidth) || Math.max(80, Math.round(th.getBoundingClientRect().width) || 140);
+            return (Number.isFinite(savedW) && savedW >= 48 && savedW <= 900) ? Math.round(savedW) : defW;
+        });
+
+        const cols = widths.map((w, idx) => {
+            const col = document.createElement('col');
+            col.style.width = `${w}px`;
+            headers[idx].style.width = `${w}px`;
+            colgroup.appendChild(col);
+            return col;
+        });
+
+        const syncTableWidth = () => {
+            const total = widths.reduce((sum, w) => sum + w, 0);
+            table.style.width = `${total}px`;
+        };
+        const saveWidths = () => {
+            try { localStorage.setItem(storageKey, JSON.stringify(widths)); } catch {}
+        };
+        syncTableWidth();
+
+        headers.forEach((th, idx) => {
+            const handle = document.createElement('div');
+            handle.className = 'ph-col-resizer';
+            handle.title = 'Drag to resize column (double-click to reset)';
+            handle.addEventListener('click', (e) => {
+                e.preventDefault();
+                e.stopPropagation();
+            });
+            handle.addEventListener('dblclick', (e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                const defW = Number(th.dataset.defaultWidth) || 140;
+                widths[idx] = defW;
+                cols[idx].style.width = `${defW}px`;
+                th.style.width = `${defW}px`;
+                syncTableWidth();
+                saveWidths();
+            });
+            handle.addEventListener('pointerdown', (e) => {
+                if (e.button !== 0) return;
+                e.preventDefault();
+                e.stopPropagation();
+                const startX = e.clientX;
+                const startWidth = widths[idx];
+                handle.classList.add('is-resizing');
+                document.body.style.cursor = 'col-resize';
+                document.body.style.userSelect = 'none';
+                if (handle.setPointerCapture) {
+                    try { handle.setPointerCapture(e.pointerId); } catch {}
+                }
+
+                const onMove = (moveEv) => {
+                    const nextWidth = Math.max(48, Math.min(900, Math.round(startWidth + (moveEv.clientX - startX))));
+                    widths[idx] = nextWidth;
+                    cols[idx].style.width = `${nextWidth}px`;
+                    th.style.width = `${nextWidth}px`;
+                    syncTableWidth();
+                };
+                const onUp = () => {
+                    handle.classList.remove('is-resizing');
+                    document.body.style.cursor = '';
+                    document.body.style.userSelect = '';
+                    window.removeEventListener('pointermove', onMove);
+                    window.removeEventListener('pointerup', onUp);
+                    window.removeEventListener('pointercancel', onUp);
+                    saveWidths();
+                };
+                window.addEventListener('pointermove', onMove);
+                window.addEventListener('pointerup', onUp);
+                window.addEventListener('pointercancel', onUp);
+            });
+            th.appendChild(handle);
+        });
+    }
+
+    document.querySelectorAll('table.ph-resizable-table').forEach(initResizableTable);
+
+    const regCodeSearchEl = document.getElementById('regCodeSearch');
+    regCodeSearchEl.addEventListener('input', () => {
+        const val = regCodeSearchEl.value.trim().toLowerCase();
+        clearTimeout(regEmailSearchTimer);
+        if (!EMAIL_SEARCH_RE.test(val)) {
+            regEmailSearchSeq++;
+            regEmailSearchQuery = '';
+            regEmailSearchHash = '';
+            renderRegCodesTable();
+            return;
+        }
+        renderRegCodesTable();
+        regEmailSearchTimer = setTimeout(() => { hashEmailForSearch(val); }, 180);
+    });
+    regCodeSearchEl.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+            const val = regCodeSearchEl.value.trim().toLowerCase();
+            if (EMAIL_SEARCH_RE.test(val)) {
+                e.preventDefault();
+                clearTimeout(regEmailSearchTimer);
+                hashEmailForSearch(val);
+            }
+        }
+    });
 
     function showDeleteRegCode(id, code) {
         document.getElementById('deleteRegCodeValue').textContent = code;
@@ -1076,6 +1389,43 @@ document.getElementById('closeBibleViewer').onclick = function() {
     document.getElementById('cancelDeleteRegCode').onclick = function() {
         document.getElementById('deleteRegCodeModal').style.display = 'none';
     };
+
+    function showPurchasedBibles(code, bibles) {
+        const modal = document.getElementById('purchasedBiblesModal');
+        document.getElementById('purchasedBiblesCode').textContent = code || '';
+        document.getElementById('purchasedBiblesCount').textContent =
+            `${bibles.length} translation${bibles.length === 1 ? '' : 's'}`;
+        const list = document.getElementById('purchasedBiblesList');
+        list.replaceChildren(...bibles.map((name) => {
+            const li = document.createElement('li');
+            li.className = 'flex items-center gap-3 px-3 py-2.5 rounded-xl border border-[#E5E3DC] bg-[#FAF9F6]';
+            const badge = document.createElement('span');
+            badge.className = 'shrink-0 w-8 h-8 rounded-lg bg-[#504B38] text-[#EAEFEF] flex items-center justify-center';
+            badge.innerHTML = '<svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M12 6.25v13M12 6.25C10.83 5.48 9.25 5 7.5 5S4.17 5.48 3 6.25v13C4.17 18.48 5.75 18 7.5 18s3.33.48 4.5 1.25m0-13C13.17 5.48 14.75 5 16.5 5c1.75 0 3.33.48 4.5 1.25v13C19.83 18.48 18.25 18 16.5 18c-1.75 0-3.33.48-4.5 1.25"/></svg>';
+            const text = document.createElement('div');
+            text.className = 'min-w-0 flex-1';
+            const title = document.createElement('div');
+            title.className = 'text-sm font-semibold text-[#36342C] break-words';
+            title.textContent = name;
+            text.append(title);
+            li.append(badge, text);
+            return li;
+        }));
+        modal.style.display = '';
+        document.getElementById('closePurchasedBibles').focus();
+    }
+    window.showPurchasedBibles = showPurchasedBibles;
+
+    (function bindPurchasedBiblesModal() {
+        const modal = document.getElementById('purchasedBiblesModal');
+        const close = () => { modal.style.display = 'none'; };
+        document.getElementById('closePurchasedBibles').onclick = close;
+        document.getElementById('donePurchasedBibles').onclick = close;
+        modal.addEventListener('click', (e) => { if (e.target === modal) close(); });
+        document.addEventListener('keydown', (e) => {
+            if (e.key === 'Escape' && modal.style.display !== 'none') close();
+        });
+    })();
 
     function showExpireRegCode(id, code) {
         document.getElementById('expireRegCodeValue').textContent = code;
@@ -1136,6 +1486,8 @@ document.getElementById('closeBibleViewer').onclick = function() {
         document.getElementById('newRegCode').value = generateRandomCode();
         setRegType('trial');
         setTrialDays('7');
+        const syncChk = document.getElementById('newRegAllowSongSync');
+        if (syncChk) syncChk.checked = false;
         document.getElementById('createRegCodeModal').style.display = '';
     }
 
@@ -1200,11 +1552,13 @@ document.getElementById('closeBibleViewer').onclick = function() {
             return;
         }
 
+        const allowSongSync = Boolean(document.getElementById('newRegAllowSongSync')?.checked);
+
         showLoading();
         fetch('/api/registration-codes', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ registration_code: code, registration_type: regType, trial_days: trialDays })
+            body: JSON.stringify({ registration_code: code, registration_type: regType, trial_days: trialDays, allow_song_sync: allowSongSync })
         })
         .then(res => res.json())
         .then(result => {

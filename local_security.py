@@ -48,6 +48,9 @@ def install_local_security(app):
             '/api/registration-codes/check', '/api/registration-codes/redeem',
             '/api/registration-codes/purchase-activate', '/api/registration-codes/start-trial',
             '/api/registration-codes/send-backup-email',
+            '/api/registration-codes/retrieve-by-email',
+            '/api/registration-codes/bible-purchases/list',
+            '/api/registration-codes/bible-purchases/record',
             '/api/songs',
         }
 

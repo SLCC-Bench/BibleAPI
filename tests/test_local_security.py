@@ -25,6 +25,12 @@ class LocalSecurityTests(unittest.TestCase):
                 patch.object(local_security.Path, 'read_text', return_value=self.credentials):
             local_security.install_local_security(app)
         for index, path in enumerate(['/api/translations', '/api/registration-codes/check',
+                                      '/api/registration-codes/retrieve-by-email',
+                                      '/api/registration-codes/bible-purchases/list',
+                                      '/api/registration-codes/bible-purchases/record',
+                                      '/api/registration-codes/hash-email',
+                                      '/api/registration-codes/1/song-sync',
+                                      '/api/registration-codes/1/allow-trial',
                                       '/api/registration-codes/events', '/api/pricing',
                                       '/api/pricing/events', '/api/users',
                                       '/api/registration-codes/1/replacement']):
@@ -64,10 +70,18 @@ class LocalSecurityTests(unittest.TestCase):
         headers = {'X-Praisehub-Token': 'test-runtime-token', 'Origin': 'null'}
         self.assertEqual(self.client.get('/api/translations', headers=headers).status_code, 200)
         self.assertEqual(self.client.post('/api/registration-codes/check', headers=headers).status_code, 200)
+        self.assertEqual(self.client.post('/api/registration-codes/retrieve-by-email', headers=headers).status_code, 200)
+        self.assertEqual(self.client.post('/api/registration-codes/bible-purchases/list', headers=headers).status_code, 200)
+        self.assertEqual(self.client.post('/api/registration-codes/bible-purchases/record', headers=headers).status_code, 200)
+        self.assertEqual(self.client.post('/api/registration-codes/bible-purchases/list').status_code, 401)
+        self.assertEqual(self.client.post('/api/registration-codes/bible-purchases/record').status_code, 401)
+        self.assertEqual(self.client.post('/api/registration-codes/hash-email', headers=headers).status_code, 401)
         self.assertEqual(self.client.get('/api/registration-codes/events', headers=headers).status_code, 200)
         self.assertEqual(self.client.get('/api/pricing/events', headers=headers).status_code, 200)
         self.assertEqual(self.client.get('/api/users', headers=headers).status_code, 401)
         self.assertEqual(self.client.post('/api/registration-codes/1/replacement', headers=headers).status_code, 401)
+        self.assertEqual(self.client.post('/api/registration-codes/1/song-sync', headers=headers).status_code, 401)
+        self.assertEqual(self.client.post('/api/registration-codes/1/allow-trial', headers=headers).status_code, 401)
         self.assertEqual(self.client.put('/api/pricing', headers=headers).status_code, 401)
         self.assertEqual(self.client.get('/api/translations', headers={'X-Praisehub-Token': 'wrong'}).status_code, 401)
 
