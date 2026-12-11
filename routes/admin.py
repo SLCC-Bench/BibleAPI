@@ -93,21 +93,6 @@ def _ensure_bible_purchases_table(cur, conn):
         _schema_ready['bible_purchases'] = True
 
 
-def _transfer_bible_purchases(cur, conn, old_reg_id, new_reg_id, new_reg_code):
-    """Carry over purchased Bible translations when a device upgrades or replaces its code."""
-    if not old_reg_id or not new_reg_id or old_reg_id == new_reg_id:
-        return
-    try:
-        _ensure_bible_purchases_table(cur, conn)
-        cur.execute("""
-            UPDATE IGNORE RegistrationBiblePurchases
-            SET registration_code_id = %s, registration_code = %s
-            WHERE registration_code_id = %s
-        """, (new_reg_id, new_reg_code, old_reg_id))
-    except Exception:
-        pass
-
-
 def _notify_registration_changed():
     global _registration_revision
     with _registration_changes:
@@ -887,8 +872,6 @@ def redeem_registration_code():
             if cur.rowcount != 1:
                 raise HardwareBindingConflict('Registration was activated concurrently.')
             _bind_hardware(cur, row, hashed_hardware)
-            if existing and existing.get('id') != row.get('id'):
-                _transfer_bible_purchases(cur, conn, existing['id'], row['id'], code)
             allow_song_sync = _can_sync_songs(cur, row)
         conn.commit()
 
